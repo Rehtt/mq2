@@ -1,0 +1,168 @@
+syntax = "proto3";
+
+package mq;
+
+option go_package = "github.com/Rehtt/mq2/api/mq";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+
+// ─── Messages ───────────────────────────────────────────────────────────────
+
+message Message {
+  string id = 1;
+  bytes payload = 2;
+  map<string, string> attributes = 3;
+  google.protobuf.Timestamp publish_time = 4;
+  int32 deliver_count = 5;
+  string topic = 6;
+  string subscription = 7;
+  google.protobuf.Timestamp deliver_after = 8;
+  string key = 9;   // 业务主键，方便排查或做路由
+  string tag = 10;  // 业务标签，方便分类
+}
+
+message TopicInfo {
+  string name = 1;
+  google.protobuf.Timestamp created_at = 2;
+  repeated string subscriptions = 3;
+}
+
+message SubscriptionInfo {
+  string name = 1;
+  string topic = 2;
+  int32 ack_deadline_seconds = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+// ─── Topic Management ───────────────────────────────────────────────────────
+
+message CreateTopicRequest {
+  string name = 1;
+}
+
+message CreateTopicResponse {
+  TopicInfo topic = 1;
+}
+
+message DeleteTopicRequest {
+  string name = 1;
+}
+
+message ListTopicsRequest {}
+
+message ListTopicsResponse {
+  repeated TopicInfo topics = 1;
+}
+
+// ─── Subscription Management ────────────────────────────────────────────────
+
+message CreateSubscriptionRequest {
+  string name = 1;
+  string topic = 2;
+  int32 ack_deadline_seconds = 3;
+}
+
+message CreateSubscriptionResponse {
+  SubscriptionInfo subscription = 1;
+}
+
+message DeleteSubscriptionRequest {
+  string name = 1;
+}
+
+// ─── Publish ────────────────────────────────────────────────────────────────
+
+message PublishRequest {
+  string topic = 1;
+  repeated MessageData messages = 2;
+}
+
+message MessageData {
+  bytes payload = 1;
+  map<string, string> attributes = 2;
+  int32 delay_seconds = 3;
+  string key = 4;
+  string tag = 5;
+}
+
+message PublishResponse {
+  repeated string message_ids = 1;
+}
+
+// ─── Subscribe（推模式） ─────────────────────────────────────────────────────
+
+message SubscribeRequest {
+  string subscription = 1;
+}
+
+// ─── Pull（拉模式） ─────────────────────────────────────────────────────────
+
+message PullRequest {
+  string subscription = 1;
+  int32 max_messages = 2;
+  // 拉到消息后，这段时间内其他消费者都看不到它。
+  // 这段时间里，无论推模式还是拉模式，都不会再次拿到这条消息。
+  // 传 0 时使用订阅自己的 ack_deadline。
+  int32 visibility_timeout_seconds = 3;
+}
+
+message PullResponse {
+  repeated Message messages = 1;
+}
+
+// ─── Acknowledge ────────────────────────────────────────────────────────────
+
+message AcknowledgeRequest {
+  string subscription = 1;
+  repeated string message_ids = 2;
+}
+
+// ─── ModifyAckDeadline（续期或提前释放） ────────────────────────────────────
+
+message ModifyAckDeadlineRequest {
+  string subscription = 1;
+  repeated string message_ids = 2;
+  // 新的超时时间，从当前时刻开始算。
+  // 传 0 表示立刻把消息放回队列。
+  int32 ack_deadline_seconds = 3;
+}
+
+// ─── GetMessage（按 ID 查消息） ─────────────────────────────────────────────
+
+message GetMessageRequest {
+  string message_id = 1;
+}
+
+message GetMessageResponse {
+  Message message = 1;
+}
+
+// ─── Service ────────────────────────────────────────────────────────────────
+
+service MQService {
+  rpc CreateTopic(CreateTopicRequest) returns (CreateTopicResponse);
+  rpc DeleteTopic(DeleteTopicRequest) returns (google.protobuf.Empty);
+  rpc ListTopics(ListTopicsRequest) returns (ListTopicsResponse);
+
+  rpc CreateSubscription(CreateSubscriptionRequest) returns (CreateSubscriptionResponse);
+  rpc DeleteSubscription(DeleteSubscriptionRequest) returns (google.protobuf.Empty);
+
+  rpc Publish(PublishRequest) returns (PublishResponse);
+
+  // 推模式：服务端持续往客户端推消息
+  rpc Subscribe(SubscribeRequest) returns (stream Message);
+
+  // 拉模式：客户端主动来拿一批消息
+  rpc Pull(PullRequest) returns (PullResponse);
+
+  rpc Acknowledge(AcknowledgeRequest) returns (google.protobuf.Empty);
+
+  // 调整处理中的消息可见性超时。
+  // 常见用法是处理快超时时再续一下。
+  rpc ModifyAckDeadline(ModifyAckDeadlineRequest) returns (google.protobuf.Empty);
+
+  // 按消息 ID 查消息。
+  // 只要还没被清理掉，不管当前是什么状态，都可以查到。
+  rpc GetMessage(GetMessageRequest) returns (GetMessageResponse);
+}

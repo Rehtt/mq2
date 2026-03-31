@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+package persist;
+
+option go_package = "github.com/Rehtt/mq2/internal/broker/persistpb";
+
+message Record {
+  string id = 1;
+  string topic = 2;
+  string key = 3;
+  string tag = 4;
+  bytes payload = 5;
+  map<string, string> attributes = 6;
+  int64 publish_time_unix_nano = 7;
+  int64 deliver_after_unix_nano = 8;
+  int32 deliver_count = 9;
+  int64 stored_at_unix_nano = 10;
+}

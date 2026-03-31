@@ -1,0 +1,87 @@
+syntax = "proto3";
+
+package clusterpb;
+
+option go_package = "github.com/Rehtt/mq2/internal/cluster/clusterpb";
+
+import "proto/internal/persist.proto";
+
+// ─── FSM 命令 ────────────────────────────────────────────────────────────────
+
+enum CommandType {
+  CMD_UNKNOWN              = 0;
+  CMD_CREATE_TOPIC         = 1;
+  CMD_DELETE_TOPIC         = 2;
+  CMD_CREATE_SUBSCRIPTION  = 3;
+  CMD_DELETE_SUBSCRIPTION  = 4;
+  CMD_PUBLISH              = 5;
+  CMD_ACKNOWLEDGE          = 6;
+  CMD_PULL                 = 7;
+  CMD_MODIFY_ACK_DEADLINE  = 8;
+}
+
+message RaftCommand {
+  CommandType type    = 1;
+  bytes       payload = 2;
+}
+
+message CreateTopicCmd {
+  string name                = 1;
+  int64  created_at_unix_nano = 2;
+}
+
+message DeleteTopicCmd {
+  string name = 1;
+}
+
+message CreateSubscriptionCmd {
+  string name                  = 1;
+  string topic                 = 2;
+  int32  ack_deadline_seconds  = 3;
+  int64  created_at_unix_nano  = 4;
+}
+
+message DeleteSubscriptionCmd {
+  string name = 1;
+}
+
+message PublishCmd {
+  string                  topic    = 1;
+  repeated persist.Record messages = 2;
+}
+
+message AcknowledgeCmd {
+  string          subscription = 1;
+  repeated string message_ids  = 2;
+}
+
+message PullCmd {
+  string subscription       = 1;
+  int32  max_messages        = 2;
+  int64  deadline_unix_nano  = 3;
+}
+
+message ModifyAckDeadlineCmd {
+  string          subscription         = 1;
+  repeated string message_ids          = 2;
+  int64           new_deadline_unix_nano = 3;
+}
+
+// ─── 快照帧 ──────────────────────────────────────────────────────────────────
+
+message TopicSnap {
+  string name                = 1;
+  int64  created_at_unix_nano = 2;
+}
+
+message SubscriptionSnap {
+  string name                  = 1;
+  string topic                 = 2;
+  int32  ack_deadline_seconds  = 3;
+  int64  created_at_unix_nano  = 4;
+}
+
+message AckedSet {
+  string          subscription = 1;
+  repeated string message_ids  = 2;
+}

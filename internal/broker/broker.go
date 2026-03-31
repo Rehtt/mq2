@@ -1,0 +1,361 @@
+package broker
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type Broker struct {
+	mu     sync.RWMutex
+	topics map[string]*Topic
+	// 按订阅名快速定位订阅。
+	subscriptions map[string]*Subscription
+	store         *MessageStore
+	budget        *MemoryBudget
+
+	// 集群模式下由外部控制 dispatch 启停，单机模式始终为 true。
+	enableDispatch bool
+}
+
+// New 创建 broker。
+// memoryLimit 表示所有订阅在内存里最多能放多少字节，0 表示不限制。
+func New(storeCfg StoreConfig, memoryLimit int64) (*Broker, error) {
+	store, err := NewMessageStore(storeCfg)
+	if err != nil {
+		return nil, fmt.Errorf("初始化消息存储失败: %w", err)
+	}
+	var budget *MemoryBudget
+	if memoryLimit > 0 {
+		budget = NewMemoryBudget(memoryLimit)
+	}
+	return &Broker{
+		topics:         make(map[string]*Topic),
+		subscriptions:  make(map[string]*Subscription),
+		store:          store,
+		budget:         budget,
+		enableDispatch: true,
+	}, nil
+}
+
+// NewForCluster 创建集群模式下的 broker，不自动启动 dispatch goroutine。
+func NewForCluster(storeCfg StoreConfig, memoryLimit int64) (*Broker, error) {
+	b, err := New(storeCfg, memoryLimit)
+	if err != nil {
+		return nil, err
+	}
+	b.enableDispatch = false
+	return b, nil
+}
+
+// ─── Topic Operations ───────────────────────────────────────────────────────
+
+func (b *Broker) CreateTopic(name string) (*Topic, error) {
+	return b.CreateTopicAt(name, time.Now())
+}
+
+// CreateTopicAt 使用预分配时间创建 topic，供 FSM 确定性回放使用。
+func (b *Broker) CreateTopicAt(name string, createdAt time.Time) (*Topic, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, exists := b.topics[name]; exists {
+		return nil, fmt.Errorf("topic %q 已存在", name)
+	}
+	t := NewTopicWithTime(name, createdAt)
+	b.topics[name] = t
+	return t, nil
+}
+
+func (b *Broker) DeleteTopic(name string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	t, exists := b.topics[name]
+	if !exists {
+		return fmt.Errorf("找不到 topic %q", name)
+	}
+	for _, subName := range t.SubscriptionNames() {
+		delete(b.subscriptions, subName)
+	}
+	t.Close()
+	delete(b.topics, name)
+	return nil
+}
+
+func (b *Broker) GetTopic(name string) (*Topic, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	t, ok := b.topics[name]
+	return t, ok
+}
+
+func (b *Broker) ListTopics() []*Topic {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	list := make([]*Topic, 0, len(b.topics))
+	for _, t := range b.topics {
+		list = append(list, t)
+	}
+	return list
+}
+
+// ─── Subscription Operations ────────────────────────────────────────────────
+
+func (b *Broker) CreateSubscription(name, topicName string, ackDeadline time.Duration) (*Subscription, error) {
+	return b.CreateSubscriptionAt(name, topicName, ackDeadline, time.Now())
+}
+
+// CreateSubscriptionAt 使用预分配时间创建订阅，dispatch 行为取决于 enableDispatch。
+func (b *Broker) CreateSubscriptionAt(name, topicName string, ackDeadline time.Duration, createdAt time.Time) (*Subscription, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, exists := b.subscriptions[name]; exists {
+		return nil, fmt.Errorf("subscription %q 已存在", name)
+	}
+	t, exists := b.topics[topicName]
+	if !exists {
+		return nil, fmt.Errorf("找不到 topic %q", topicName)
+	}
+	var sub *Subscription
+	if b.enableDispatch {
+		sub = NewSubscription(name, topicName, ackDeadline, b.store, b.budget)
+	} else {
+		sub = NewSubscriptionAt(name, topicName, ackDeadline, createdAt, b.store, b.budget)
+	}
+	if err := t.AddSubscription(sub); err != nil {
+		sub.Close()
+		return nil, err
+	}
+	b.subscriptions[name] = sub
+	if b.enableDispatch {
+		go sub.Dispatch()
+	}
+	return sub, nil
+}
+
+func (b *Broker) DeleteSubscription(name string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	sub, exists := b.subscriptions[name]
+	if !exists {
+		return fmt.Errorf("找不到 subscription %q", name)
+	}
+	t, ok := b.topics[sub.TopicName]
+	if ok {
+		_ = t.RemoveSubscription(name)
+	} else {
+		sub.Close()
+	}
+	delete(b.subscriptions, name)
+	return nil
+}
+
+func (b *Broker) GetSubscription(name string) (*Subscription, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	sub, ok := b.subscriptions[name]
+	return sub, ok
+}
+
+// ─── Publish ────────────────────────────────────────────────────────────────
+
+type RawMessage struct {
+	Payload      []byte
+	Attributes   map[string]string
+	DelaySeconds int32
+	Key          string
+	Tag          string
+}
+
+func (b *Broker) Publish(topicName string, messages []RawMessage) ([]string, error) {
+	b.mu.RLock()
+	t, exists := b.topics[topicName]
+	b.mu.RUnlock()
+	if !exists {
+		return nil, fmt.Errorf("找不到 topic %q", topicName)
+	}
+
+	ids := make([]string, len(messages))
+	now := time.Now()
+	for i, raw := range messages {
+		id := uuid.New().String()
+		ids[i] = id
+		msg := &InternalMessage{
+			ID:          id,
+			Topic:       topicName,
+			Key:         raw.Key,
+			Tag:         raw.Tag,
+			Payload:     raw.Payload,
+			Attributes:  raw.Attributes,
+			PublishTime: now,
+		}
+		if raw.DelaySeconds > 0 {
+			msg.DeliverAfter = now.Add(time.Duration(raw.DelaySeconds) * time.Second)
+		}
+		b.store.Store(msg)
+		t.Publish(msg)
+	}
+	return ids, nil
+}
+
+// ─── Pull ───────────────────────────────────────────────────────────────────
+
+func (b *Broker) Pull(subscriptionName string, maxMessages int, visibilityTimeout time.Duration) ([]*InternalMessage, error) {
+	sub, ok := b.GetSubscription(subscriptionName)
+	if !ok {
+		return nil, fmt.Errorf("找不到 subscription %q", subscriptionName)
+	}
+	return sub.Pull(maxMessages, visibilityTimeout), nil
+}
+
+// ModifyAckDeadline 用来续期，或者提前缩短消息的可见性超时。
+func (b *Broker) ModifyAckDeadline(subscriptionName string, messageIDs []string, newDeadline time.Duration) error {
+	sub, ok := b.GetSubscription(subscriptionName)
+	if !ok {
+		return fmt.Errorf("找不到 subscription %q", subscriptionName)
+	}
+	sub.ModifyAckDeadline(messageIDs, newDeadline)
+	return nil
+}
+
+// ─── Message Lookup ─────────────────────────────────────────────────────────
+
+// GetMessage 按消息 ID 查消息。
+// 只要还在存储里，不管消息当前是什么状态，都能查到。
+func (b *Broker) GetMessage(messageID string) (*InternalMessage, bool) {
+	msg := b.store.Get(messageID)
+	return msg, msg != nil
+}
+
+// StoreStats 返回当前存了多少消息，以及大概占了多少空间。
+func (b *Broker) StoreStats() (count int, totalBytes int64) {
+	return b.store.Stats()
+}
+
+// ─── Acknowledge ────────────────────────────────────────────────────────────
+
+func (b *Broker) Acknowledge(subscriptionName string, messageIDs []string) error {
+	sub, ok := b.GetSubscription(subscriptionName)
+	if !ok {
+		return fmt.Errorf("找不到 subscription %q", subscriptionName)
+	}
+	sub.Ack(messageIDs)
+	return nil
+}
+
+// ─── Cluster-mode operations ────────────────────────────────────────────────
+
+// ApplyPublish 由 FSM 调用，发布预构建好的消息（ID 和时间戳已由 leader 分配）。
+func (b *Broker) ApplyPublish(topicName string, msgs []*InternalMessage) error {
+	b.mu.RLock()
+	t, exists := b.topics[topicName]
+	b.mu.RUnlock()
+	if !exists {
+		return fmt.Errorf("找不到 topic %q", topicName)
+	}
+	for _, msg := range msgs {
+		b.store.Store(msg)
+		t.Publish(msg)
+	}
+	return nil
+}
+
+// EnableConsumption 启动所有订阅的 Dispatch + timerLoop goroutine。
+// 在 Raft 节点成为 shard leader 时调用。
+func (b *Broker) EnableConsumption() {
+	b.mu.Lock()
+	b.enableDispatch = true
+	subs := make([]*Subscription, 0, len(b.subscriptions))
+	for _, sub := range b.subscriptions {
+		subs = append(subs, sub)
+	}
+	b.mu.Unlock()
+
+	for _, sub := range subs {
+		sub.StartDispatching()
+		go sub.Dispatch()
+	}
+}
+
+// DisableConsumption 停止所有订阅的后台 goroutine。
+// 在 Raft 节点失去 shard leader 时调用。
+func (b *Broker) DisableConsumption() {
+	b.mu.Lock()
+	b.enableDispatch = false
+	subs := make([]*Subscription, 0, len(b.subscriptions))
+	for _, sub := range b.subscriptions {
+		subs = append(subs, sub)
+	}
+	b.mu.Unlock()
+
+	for _, sub := range subs {
+		sub.StopDispatching()
+	}
+}
+
+// SnapshotTopics 返回当前所有 topic 的快照数据，供 Raft 快照使用。
+func (b *Broker) SnapshotTopics() []TopicSnapshot {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	snaps := make([]TopicSnapshot, 0, len(b.topics))
+	for _, t := range b.topics {
+		snaps = append(snaps, TopicSnapshot{Name: t.Name, CreatedAt: t.CreatedAt})
+	}
+	return snaps
+}
+
+// TopicSnapshot 是 topic 的快照数据。
+type TopicSnapshot struct {
+	Name      string
+	CreatedAt time.Time
+}
+
+// SnapshotSubscriptions 返回所有订阅的快照数据。
+func (b *Broker) SnapshotSubscriptions() []SubscriptionSnapshot {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	snaps := make([]SubscriptionSnapshot, 0, len(b.subscriptions))
+	for _, sub := range b.subscriptions {
+		snaps = append(snaps, SubscriptionSnapshot{
+			Name:        sub.Name,
+			TopicName:   sub.TopicName,
+			AckDeadline: sub.AckDeadline,
+			CreatedAt:   sub.CreatedAt,
+		})
+	}
+	return snaps
+}
+
+// SubscriptionSnapshot 是订阅的快照数据。
+type SubscriptionSnapshot struct {
+	Name        string
+	TopicName   string
+	AckDeadline time.Duration
+	CreatedAt   time.Time
+}
+
+// SnapshotMessages 返回存储中所有消息的拷贝。
+func (b *Broker) SnapshotMessages() []*InternalMessage {
+	b.store.mu.RLock()
+	defer b.store.mu.RUnlock()
+	msgs := make([]*InternalMessage, 0, len(b.store.ordered))
+	for _, entry := range b.store.ordered {
+		cp := *entry.msg
+		msgs = append(msgs, &cp)
+	}
+	return msgs
+}
+
+// ─── Lifecycle ──────────────────────────────────────────────────────────────
+
+func (b *Broker) Close() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, t := range b.topics {
+		t.Close()
+	}
+	b.store.Close()
+	b.topics = nil
+	b.subscriptions = nil
+}
