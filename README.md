@@ -16,7 +16,7 @@
 - `ACK`、可见性超时、超时重投、续期
 - 延时消息
 - 按消息 ID 查询消息副本
-- 消息持久化、重启恢复、TTL 清理
+- 消息持久化、TTL 清理；单机模式重启后恢复 topic、订阅和未 ACK 消息
 - 基于消费速率和内存预算的简单流控
 - 一致性哈希分片
 - 基于 `hashicorp/raft` 和 BoltDB 的 shard 内复制
@@ -47,7 +47,9 @@
 - 写请求在目标 `shard` 的 leader 上提交并复制
 - 非 leader 节点会将请求转发到 leader
 
-当前集群实现主要覆盖分片、复制和 leader 转发等核心路径。成员变更、监控、鉴权和运维能力仍需进一步完善。
+当前集群实现主要覆盖分片、复制和 leader 转发等核心路径。成员变更、监控、鉴权和运维能力仍需进一步完善，已知问题见 [`TODO.md`](TODO.md)。
+
+Raft 快照保存每个订阅的未完成消息状态（待投递、溢出、延时、未确认及其租约期限），快照恢复后已 ACK 的消息不会重新投递。快照格式与早期版本不兼容，升级时需清空 `--raft-dir`。
 
 ## 快速开始
 
@@ -120,6 +122,8 @@ go run ./cmd/example/
 | `--join` | 无 | 空 | 其他节点信息，格式为 `nodeID@raftAddr@grpcAddr`，多个节点以逗号分隔 |
 
 ### 本地三节点示例
+
+> 已知问题：下面的 node-2、node-3 没有传 `--join`，它们不知道其他节点的 gRPC 地址，作为 follower 时无法把请求转发给 leader。请直接连接各 shard 的 leader 所在节点，或参见 [`TODO.md`](TODO.md)。
 
 节点 1：
 
@@ -289,6 +293,9 @@ grpcurl -plaintext -d '{"subscription":"sub-1","max_messages":10}' \
 ## 语义说明
 
 - 消费语义当前为 `at-least-once`
+- 单机模式设置 `--data-dir` 后，`data-dir` 下有三个文件：`messages.log`（消息副本）、`meta.pb`（topic 和订阅）、`acks.log`（各订阅已 ACK 的消息 ID）。进程重启后，每个订阅中尚未 ACK 的消息（包括重启前已拉取但未确认的）会重新进入队列；订阅只会收到它创建之后发布的消息
+- 上述持久化保证的是进程重启，不是断电：写入不做逐条 `fsync`。重启后 `DeliverCount` 从 0 开始；只有仍在保留期内的消息会重新投递
+- `--data-dir` 为空时只使用内存，重启后所有状态丢失
 - `ACK` 超时后消息会重新投递，消息 ID 不变，`DeliverCount` 会增加
 - 延时消息会在到期后进入可消费状态
 - 不同 `Subscription` 之间相互独立
@@ -327,6 +334,7 @@ mq/
 make proto
 make fmt
 make vet
+make lint   # gofmt 检查 + go vet
 make test
 make server
 make example
