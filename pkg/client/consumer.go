@@ -33,8 +33,9 @@ func (c *Consumer) Subscription() string {
 // Start 用推模式消费消息。
 // 这个调用会一直阻塞，直到 ctx 结束，或者遇到不可恢复的错误。
 func (c *Consumer) Start(ctx context.Context, handler Handler) error {
+	backoff := c.opts.reconnectBackoff
 	for {
-		err := c.consume(ctx, handler)
+		received, err := c.consume(ctx, handler)
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -44,16 +45,22 @@ func (c *Consumer) Start(ctx context.Context, handler Handler) error {
 		if err != nil {
 			log.Printf("订阅 %q 的消费流出错，准备重连: %v", c.subscription, err)
 		}
-		if waitErr := c.backoffWait(ctx); waitErr != nil {
+		if received {
+			backoff = c.opts.reconnectBackoff
+		}
+		if waitErr := backoffWait(ctx, min(backoff, c.opts.reconnectMaxWait)); waitErr != nil {
 			return nil
+		}
+		if !received {
+			backoff = min(backoff*2, c.opts.reconnectMaxWait)
 		}
 	}
 }
 
-func (c *Consumer) consume(ctx context.Context, handler Handler) error {
+func (c *Consumer) consume(ctx context.Context, handler Handler) (bool, error) {
 	stream, err := c.rpc.Subscribe(ctx, &pb.SubscribeRequest{Subscription: c.subscription})
 	if err != nil {
-		return fmt.Errorf("订阅 %q 失败: %w", c.subscription, err)
+		return false, fmt.Errorf("订阅 %q 失败: %w", c.subscription, err)
 	}
 
 	if c.opts.concurrency <= 1 {
@@ -62,28 +69,30 @@ func (c *Consumer) consume(ctx context.Context, handler Handler) error {
 	return c.consumeConcurrent(ctx, stream, handler)
 }
 
-func (c *Consumer) consumeSerial(ctx context.Context, stream pb.MQService_SubscribeClient, handler Handler) error {
+func (c *Consumer) consumeSerial(ctx context.Context, stream pb.MQService_SubscribeClient, handler Handler) (bool, error) {
+	received := false
 	for {
 		pbMsg, err := stream.Recv()
 		if err != nil {
 			if err == io.EOF || ctx.Err() != nil {
-				return nil
+				return received, nil
 			}
-			return err
+			return received, err
 		}
+		received = true
 		msg := messageFromProto(pbMsg)
 		if handleErr := handler(ctx, msg); handleErr != nil {
-			return fmt.Errorf("处理消息失败: %w", handleErr)
+			return received, fmt.Errorf("处理消息失败: %w", handleErr)
 		}
 		if c.opts.autoAck {
 			if ackErr := c.ack(ctx, msg.ID); ackErr != nil {
-				return fmt.Errorf("自动 ACK 失败: %w", ackErr)
+				return received, fmt.Errorf("自动 ACK 失败: %w", ackErr)
 			}
 		}
 	}
 }
 
-func (c *Consumer) consumeConcurrent(ctx context.Context, stream pb.MQService_SubscribeClient, handler Handler) error {
+func (c *Consumer) consumeConcurrent(ctx context.Context, stream pb.MQService_SubscribeClient, handler Handler) (bool, error) {
 	sem := make(chan struct{}, c.opts.concurrency)
 	var (
 		mu       sync.Mutex
@@ -100,23 +109,25 @@ func (c *Consumer) consumeConcurrent(ctx context.Context, stream pb.MQService_Su
 	var wg sync.WaitGroup
 	defer wg.Wait()
 
+	received := false
 	for {
 		pbMsg, err := stream.Recv()
 		if err != nil {
 			if err == io.EOF || ctx.Err() != nil {
 				mu.Lock()
 				defer mu.Unlock()
-				return firstErr
+				return received, firstErr
 			}
-			return err
+			return received, err
 		}
 
+		received = true
 		msg := messageFromProto(pbMsg)
 
 		select {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
-			return nil
+			return received, nil
 		}
 
 		wg.Add(1)
@@ -200,21 +211,13 @@ func (c *Consumer) Ack(ctx context.Context, messageIDs ...string) error {
 
 // ─── Reconnect backoff ──────────────────────────────────────────────────────
 
-func (c *Consumer) backoffWait(ctx context.Context) error {
-	wait := c.opts.reconnectBackoff
-	if wait > c.opts.reconnectMaxWait {
-		wait = c.opts.reconnectMaxWait
-	}
+func backoffWait(ctx context.Context, wait time.Duration) error {
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-t.C:
-		c.opts.reconnectBackoff *= 2
-		if c.opts.reconnectBackoff > c.opts.reconnectMaxWait {
-			c.opts.reconnectBackoff = c.opts.reconnectMaxWait
-		}
 		return nil
 	}
 }
