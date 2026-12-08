@@ -81,7 +81,22 @@ message SubscriptionSnap {
   int64  created_at_unix_nano  = 4;
 }
 
-message AckedSet {
-  string          subscription = 1;
-  repeated string message_ids  = 2;
+enum SubStateKind {
+  SUB_STATE_UNKNOWN  = 0;
+  SUB_STATE_PENDING  = 1;
+  SUB_STATE_OVERFLOW = 2;
+  SUB_STATE_DELAYED  = 3;
+  SUB_STATE_UNACKED  = 4;
+}
+
+message SubStateItem {
+  string       message_id         = 1;
+  SubStateKind kind               = 2;
+  int32        deliver_count      = 3;
+  int64        deadline_unix_nano = 4; // 仅 UNACKED 使用，DELAYED 使用消息的 DeliverAfter。
+}
+
+message SubStateSnap {
+  string                subscription = 1;
+  repeated SubStateItem items        = 2;
 }

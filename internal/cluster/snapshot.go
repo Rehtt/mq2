@@ -1,9 +1,12 @@
 package cluster
 
+// 快照分别保存消息正文和各订阅的未完成状态，不兼容旧快照；没有状态帧的订阅为空。
+
 import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/Rehtt/mq2/internal/broker"
@@ -14,16 +17,19 @@ import (
 )
 
 const (
-	frameTopicSnap byte = 0x01
-	frameSubSnap   byte = 0x02
-	frameMessage   byte = 0x03
-	frameEnd       byte = 0xFF
+	frameTopicSnap   byte = 0x01
+	frameSubSnap     byte = 0x02
+	frameMessage     byte = 0x03
+	frameSubState    byte = 0x04
+	frameEnd         byte = 0xFF
+	maxSubStateItems      = 10_000
 )
 
 type fsmSnapshot struct {
 	topics        []broker.TopicSnapshot
 	subscriptions []broker.SubscriptionSnapshot
 	messages      []*broker.InternalMessage
+	subStates     map[string][]broker.SubStateEntry
 }
 
 func newFSMSnapshot(b *broker.Broker) *fsmSnapshot {
@@ -31,6 +37,7 @@ func newFSMSnapshot(b *broker.Broker) *fsmSnapshot {
 		topics:        b.SnapshotTopics(),
 		subscriptions: b.SnapshotSubscriptions(),
 		messages:      b.SnapshotMessages(),
+		subStates:     b.SnapshotSubscriptionStates(),
 	}
 }
 
@@ -64,6 +71,23 @@ func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) error {
 		if err := writeSnapshotFrame(sink, frameMessage, rec); err != nil {
 			sink.Cancel()
 			return fmt.Errorf("写入 message 快照帧失败: %w", err)
+		}
+	}
+
+	for name, entries := range s.subStates {
+		for chunk := range slices.Chunk(entries, maxSubStateItems) {
+			snap := &pb.SubStateSnap{Subscription: name, Items: make([]*pb.SubStateItem, 0, len(chunk))}
+			for _, entry := range chunk {
+				item := &pb.SubStateItem{MessageId: entry.MessageID, Kind: pb.SubStateKind(entry.Kind), DeliverCount: entry.DeliverCount}
+				if entry.Kind == broker.SubStateUnacked {
+					item.DeadlineUnixNano = entry.Deadline.UnixNano()
+				}
+				snap.Items = append(snap.Items, item)
+			}
+			if err := writeSnapshotFrame(sink, frameSubState, snap); err != nil {
+				sink.Cancel()
+				return fmt.Errorf("写入订阅 %q 状态帧失败: %w", name, err)
+			}
 		}
 	}
 
@@ -119,6 +143,7 @@ func readSnapshotFrame(r io.Reader) (byte, []byte, error) {
 
 // restoreFromSnapshot 从快照流恢复 Broker 状态。
 func restoreFromSnapshot(r io.Reader, b *broker.Broker) error {
+	states := make(map[string][]broker.SubStateEntry)
 	for {
 		frameType, data, err := readSnapshotFrame(r)
 		if err != nil {
@@ -157,9 +182,31 @@ func restoreFromSnapshot(r io.Reader, b *broker.Broker) error {
 			if err := proto.Unmarshal(data, &rec); err != nil {
 				return err
 			}
-			msg := recordToInternal(&rec)
-			// topic 可能已被删除，忽略错误
-			_ = b.ApplyPublish(msg.Topic, []*broker.InternalMessage{msg})
+			b.RestoreMessage(recordToInternal(&rec))
+
+		case frameSubState:
+			var snap pb.SubStateSnap
+			if err := proto.Unmarshal(data, &snap); err != nil {
+				return err
+			}
+			entries := states[snap.Subscription]
+			for _, item := range snap.Items {
+				entry := broker.SubStateEntry{MessageID: item.MessageId, Kind: broker.SubStateKind(item.Kind), DeliverCount: item.DeliverCount}
+				if item.Kind == pb.SubStateKind_SUB_STATE_UNACKED {
+					entry.Deadline = time.Unix(0, item.DeadlineUnixNano)
+				}
+				entries = append(entries, entry)
+			}
+			states[snap.Subscription] = entries
+		}
+	}
+	for name, entries := range states {
+		sub, ok := b.GetSubscription(name)
+		if !ok {
+			return fmt.Errorf("恢复订阅状态 %q 失败: %w", name, broker.ErrSubscriptionNotFound)
+		}
+		if err := sub.ImportState(entries); err != nil {
+			return err
 		}
 	}
 	return nil

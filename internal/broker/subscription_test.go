@@ -9,6 +9,50 @@ import (
 	"time"
 )
 
+func TestSnapshotRestoreBudget(t *testing.T) {
+	restored, err := NewForCluster(StoreConfig{}, 1<<30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restored.Close)
+	if _, err := restored.CreateTopic("topic"); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := restored.CreateSubscription("sub", "topic", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Hour)
+	entries := []SubStateEntry{
+		{MessageID: "p", Kind: SubStatePending},
+		{MessageID: "o", Kind: SubStateOverflow},
+		{MessageID: "d", Kind: SubStateDelayed},
+		{MessageID: "u", Kind: SubStateUnacked, Deadline: deadline},
+	}
+	var expectedUsed int64
+	for _, entry := range entries {
+		msg := &InternalMessage{ID: entry.MessageID, Topic: "topic"}
+		if entry.Kind == SubStateDelayed {
+			msg.DeliverAfter = deadline
+		}
+		restored.RestoreMessage(msg)
+		if entry.Kind != SubStateOverflow {
+			expectedUsed += estimateSize(msg)
+		}
+	}
+	entries = append(entries, SubStateEntry{MessageID: "缺失", Kind: SubStatePending})
+	if err := sub.ImportState(entries); err != nil {
+		t.Fatal(err)
+	}
+	if used := restored.budget.Used(); used != expectedUsed {
+		t.Errorf("导入后占用 %d 字节，期望 %d", used, expectedUsed)
+	}
+	restored.Close()
+	if used := restored.budget.Used(); used != 0 {
+		t.Errorf("关闭后仍占用 %d 字节", used)
+	}
+}
+
 func TestPushConsumerChurnNoPanic(t *testing.T) {
 	broker := newTestBroker(t)
 	setupTopicAndSub(t, broker, "topic", "sub")

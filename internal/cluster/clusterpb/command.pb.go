@@ -89,6 +89,61 @@ func (CommandType) EnumDescriptor() ([]byte, []int) {
 	return file_proto_internal_command_proto_rawDescGZIP(), []int{0}
 }
 
+type SubStateKind int32
+
+const (
+	SubStateKind_SUB_STATE_UNKNOWN  SubStateKind = 0
+	SubStateKind_SUB_STATE_PENDING  SubStateKind = 1
+	SubStateKind_SUB_STATE_OVERFLOW SubStateKind = 2
+	SubStateKind_SUB_STATE_DELAYED  SubStateKind = 3
+	SubStateKind_SUB_STATE_UNACKED  SubStateKind = 4
+)
+
+// Enum value maps for SubStateKind.
+var (
+	SubStateKind_name = map[int32]string{
+		0: "SUB_STATE_UNKNOWN",
+		1: "SUB_STATE_PENDING",
+		2: "SUB_STATE_OVERFLOW",
+		3: "SUB_STATE_DELAYED",
+		4: "SUB_STATE_UNACKED",
+	}
+	SubStateKind_value = map[string]int32{
+		"SUB_STATE_UNKNOWN":  0,
+		"SUB_STATE_PENDING":  1,
+		"SUB_STATE_OVERFLOW": 2,
+		"SUB_STATE_DELAYED":  3,
+		"SUB_STATE_UNACKED":  4,
+	}
+)
+
+func (x SubStateKind) Enum() *SubStateKind {
+	p := new(SubStateKind)
+	*p = x
+	return p
+}
+
+func (x SubStateKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SubStateKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_proto_internal_command_proto_enumTypes[1].Descriptor()
+}
+
+func (SubStateKind) Type() protoreflect.EnumType {
+	return &file_proto_internal_command_proto_enumTypes[1]
+}
+
+func (x SubStateKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SubStateKind.Descriptor instead.
+func (SubStateKind) EnumDescriptor() ([]byte, []int) {
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{1}
+}
+
 type RaftCommand struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Type          CommandType            `protobuf:"varint,1,opt,name=type,proto3,enum=clusterpb.CommandType" json:"type,omitempty"`
@@ -693,28 +748,30 @@ func (x *SubscriptionSnap) GetCreatedAtUnixNano() int64 {
 	return 0
 }
 
-type AckedSet struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Subscription  string                 `protobuf:"bytes,1,opt,name=subscription,proto3" json:"subscription,omitempty"`
-	MessageIds    []string               `protobuf:"bytes,2,rep,name=message_ids,json=messageIds,proto3" json:"message_ids,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+type SubStateItem struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	MessageId        string                 `protobuf:"bytes,1,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
+	Kind             SubStateKind           `protobuf:"varint,2,opt,name=kind,proto3,enum=clusterpb.SubStateKind" json:"kind,omitempty"`
+	DeliverCount     int32                  `protobuf:"varint,3,opt,name=deliver_count,json=deliverCount,proto3" json:"deliver_count,omitempty"`
+	DeadlineUnixNano int64                  `protobuf:"varint,4,opt,name=deadline_unix_nano,json=deadlineUnixNano,proto3" json:"deadline_unix_nano,omitempty"` // 仅 UNACKED 使用，DELAYED 使用消息的 DeliverAfter。
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
-func (x *AckedSet) Reset() {
-	*x = AckedSet{}
+func (x *SubStateItem) Reset() {
+	*x = SubStateItem{}
 	mi := &file_proto_internal_command_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AckedSet) String() string {
+func (x *SubStateItem) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AckedSet) ProtoMessage() {}
+func (*SubStateItem) ProtoMessage() {}
 
-func (x *AckedSet) ProtoReflect() protoreflect.Message {
+func (x *SubStateItem) ProtoReflect() protoreflect.Message {
 	mi := &file_proto_internal_command_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -726,21 +783,87 @@ func (x *AckedSet) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AckedSet.ProtoReflect.Descriptor instead.
-func (*AckedSet) Descriptor() ([]byte, []int) {
+// Deprecated: Use SubStateItem.ProtoReflect.Descriptor instead.
+func (*SubStateItem) Descriptor() ([]byte, []int) {
 	return file_proto_internal_command_proto_rawDescGZIP(), []int{11}
 }
 
-func (x *AckedSet) GetSubscription() string {
+func (x *SubStateItem) GetMessageId() string {
+	if x != nil {
+		return x.MessageId
+	}
+	return ""
+}
+
+func (x *SubStateItem) GetKind() SubStateKind {
+	if x != nil {
+		return x.Kind
+	}
+	return SubStateKind_SUB_STATE_UNKNOWN
+}
+
+func (x *SubStateItem) GetDeliverCount() int32 {
+	if x != nil {
+		return x.DeliverCount
+	}
+	return 0
+}
+
+func (x *SubStateItem) GetDeadlineUnixNano() int64 {
+	if x != nil {
+		return x.DeadlineUnixNano
+	}
+	return 0
+}
+
+type SubStateSnap struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Subscription  string                 `protobuf:"bytes,1,opt,name=subscription,proto3" json:"subscription,omitempty"`
+	Items         []*SubStateItem        `protobuf:"bytes,2,rep,name=items,proto3" json:"items,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SubStateSnap) Reset() {
+	*x = SubStateSnap{}
+	mi := &file_proto_internal_command_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubStateSnap) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubStateSnap) ProtoMessage() {}
+
+func (x *SubStateSnap) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_internal_command_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubStateSnap.ProtoReflect.Descriptor instead.
+func (*SubStateSnap) Descriptor() ([]byte, []int) {
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *SubStateSnap) GetSubscription() string {
 	if x != nil {
 		return x.Subscription
 	}
 	return ""
 }
 
-func (x *AckedSet) GetMessageIds() []string {
+func (x *SubStateSnap) GetItems() []*SubStateItem {
 	if x != nil {
-		return x.MessageIds
+		return x.Items
 	}
 	return nil
 }
@@ -789,11 +912,16 @@ const file_proto_internal_command_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05topic\x18\x02 \x01(\tR\x05topic\x120\n" +
 	"\x14ack_deadline_seconds\x18\x03 \x01(\x05R\x12ackDeadlineSeconds\x12/\n" +
-	"\x14created_at_unix_nano\x18\x04 \x01(\x03R\x11createdAtUnixNano\"O\n" +
-	"\bAckedSet\x12\"\n" +
-	"\fsubscription\x18\x01 \x01(\tR\fsubscription\x12\x1f\n" +
-	"\vmessage_ids\x18\x02 \x03(\tR\n" +
-	"messageIds*\xd5\x01\n" +
+	"\x14created_at_unix_nano\x18\x04 \x01(\x03R\x11createdAtUnixNano\"\xad\x01\n" +
+	"\fSubStateItem\x12\x1d\n" +
+	"\n" +
+	"message_id\x18\x01 \x01(\tR\tmessageId\x12+\n" +
+	"\x04kind\x18\x02 \x01(\x0e2\x17.clusterpb.SubStateKindR\x04kind\x12#\n" +
+	"\rdeliver_count\x18\x03 \x01(\x05R\fdeliverCount\x12,\n" +
+	"\x12deadline_unix_nano\x18\x04 \x01(\x03R\x10deadlineUnixNano\"a\n" +
+	"\fSubStateSnap\x12\"\n" +
+	"\fsubscription\x18\x01 \x01(\tR\fsubscription\x12-\n" +
+	"\x05items\x18\x02 \x03(\v2\x17.clusterpb.SubStateItemR\x05items*\xd5\x01\n" +
 	"\vCommandType\x12\x0f\n" +
 	"\vCMD_UNKNOWN\x10\x00\x12\x14\n" +
 	"\x10CMD_CREATE_TOPIC\x10\x01\x12\x14\n" +
@@ -803,7 +931,13 @@ const file_proto_internal_command_proto_rawDesc = "" +
 	"\vCMD_PUBLISH\x10\x05\x12\x13\n" +
 	"\x0fCMD_ACKNOWLEDGE\x10\x06\x12\f\n" +
 	"\bCMD_PULL\x10\a\x12\x1b\n" +
-	"\x17CMD_MODIFY_ACK_DEADLINE\x10\bB1Z/github.com/Rehtt/mq2/internal/cluster/clusterpbb\x06proto3"
+	"\x17CMD_MODIFY_ACK_DEADLINE\x10\b*\x82\x01\n" +
+	"\fSubStateKind\x12\x15\n" +
+	"\x11SUB_STATE_UNKNOWN\x10\x00\x12\x15\n" +
+	"\x11SUB_STATE_PENDING\x10\x01\x12\x16\n" +
+	"\x12SUB_STATE_OVERFLOW\x10\x02\x12\x15\n" +
+	"\x11SUB_STATE_DELAYED\x10\x03\x12\x15\n" +
+	"\x11SUB_STATE_UNACKED\x10\x04B1Z/github.com/Rehtt/mq2/internal/cluster/clusterpbb\x06proto3"
 
 var (
 	file_proto_internal_command_proto_rawDescOnce sync.Once
@@ -817,32 +951,36 @@ func file_proto_internal_command_proto_rawDescGZIP() []byte {
 	return file_proto_internal_command_proto_rawDescData
 }
 
-var file_proto_internal_command_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_proto_internal_command_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_proto_internal_command_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_proto_internal_command_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_proto_internal_command_proto_goTypes = []any{
 	(CommandType)(0),              // 0: clusterpb.CommandType
-	(*RaftCommand)(nil),           // 1: clusterpb.RaftCommand
-	(*CreateTopicCmd)(nil),        // 2: clusterpb.CreateTopicCmd
-	(*DeleteTopicCmd)(nil),        // 3: clusterpb.DeleteTopicCmd
-	(*CreateSubscriptionCmd)(nil), // 4: clusterpb.CreateSubscriptionCmd
-	(*DeleteSubscriptionCmd)(nil), // 5: clusterpb.DeleteSubscriptionCmd
-	(*PublishCmd)(nil),            // 6: clusterpb.PublishCmd
-	(*AcknowledgeCmd)(nil),        // 7: clusterpb.AcknowledgeCmd
-	(*PullCmd)(nil),               // 8: clusterpb.PullCmd
-	(*ModifyAckDeadlineCmd)(nil),  // 9: clusterpb.ModifyAckDeadlineCmd
-	(*TopicSnap)(nil),             // 10: clusterpb.TopicSnap
-	(*SubscriptionSnap)(nil),      // 11: clusterpb.SubscriptionSnap
-	(*AckedSet)(nil),              // 12: clusterpb.AckedSet
-	(*persistpb.Record)(nil),      // 13: persist.Record
+	(SubStateKind)(0),             // 1: clusterpb.SubStateKind
+	(*RaftCommand)(nil),           // 2: clusterpb.RaftCommand
+	(*CreateTopicCmd)(nil),        // 3: clusterpb.CreateTopicCmd
+	(*DeleteTopicCmd)(nil),        // 4: clusterpb.DeleteTopicCmd
+	(*CreateSubscriptionCmd)(nil), // 5: clusterpb.CreateSubscriptionCmd
+	(*DeleteSubscriptionCmd)(nil), // 6: clusterpb.DeleteSubscriptionCmd
+	(*PublishCmd)(nil),            // 7: clusterpb.PublishCmd
+	(*AcknowledgeCmd)(nil),        // 8: clusterpb.AcknowledgeCmd
+	(*PullCmd)(nil),               // 9: clusterpb.PullCmd
+	(*ModifyAckDeadlineCmd)(nil),  // 10: clusterpb.ModifyAckDeadlineCmd
+	(*TopicSnap)(nil),             // 11: clusterpb.TopicSnap
+	(*SubscriptionSnap)(nil),      // 12: clusterpb.SubscriptionSnap
+	(*SubStateItem)(nil),          // 13: clusterpb.SubStateItem
+	(*SubStateSnap)(nil),          // 14: clusterpb.SubStateSnap
+	(*persistpb.Record)(nil),      // 15: persist.Record
 }
 var file_proto_internal_command_proto_depIdxs = []int32{
 	0,  // 0: clusterpb.RaftCommand.type:type_name -> clusterpb.CommandType
-	13, // 1: clusterpb.PublishCmd.messages:type_name -> persist.Record
-	2,  // [2:2] is the sub-list for method output_type
-	2,  // [2:2] is the sub-list for method input_type
-	2,  // [2:2] is the sub-list for extension type_name
-	2,  // [2:2] is the sub-list for extension extendee
-	0,  // [0:2] is the sub-list for field type_name
+	15, // 1: clusterpb.PublishCmd.messages:type_name -> persist.Record
+	1,  // 2: clusterpb.SubStateItem.kind:type_name -> clusterpb.SubStateKind
+	13, // 3: clusterpb.SubStateSnap.items:type_name -> clusterpb.SubStateItem
+	4,  // [4:4] is the sub-list for method output_type
+	4,  // [4:4] is the sub-list for method input_type
+	4,  // [4:4] is the sub-list for extension type_name
+	4,  // [4:4] is the sub-list for extension extendee
+	0,  // [0:4] is the sub-list for field type_name
 }
 
 func init() { file_proto_internal_command_proto_init() }
@@ -855,8 +993,8 @@ func file_proto_internal_command_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_internal_command_proto_rawDesc), len(file_proto_internal_command_proto_rawDesc)),
-			NumEnums:      1,
-			NumMessages:   12,
+			NumEnums:      2,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

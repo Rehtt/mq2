@@ -256,6 +256,11 @@ func (b *Broker) ApplyPublish(topicName string, msgs []*InternalMessage) error {
 	return nil
 }
 
+// RestoreMessage 只恢复存储里的正文，不要求 topic 存在，也不向订阅投递。
+func (b *Broker) RestoreMessage(msg *InternalMessage) {
+	b.store.Store(msg)
+}
+
 // EnableConsumption 启动所有订阅的 Dispatch + timerLoop goroutine。
 // 在 Raft 节点成为 shard leader 时调用。
 func (b *Broker) EnableConsumption() {
@@ -317,6 +322,17 @@ type SubscriptionSnapshot struct {
 	TopicName   string
 	AckDeadline time.Duration
 	CreatedAt   time.Time
+}
+
+// SnapshotSubscriptionStates 返回每个订阅未完成消息的快照。
+func (b *Broker) SnapshotSubscriptionStates() map[string][]SubStateEntry {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	states := make(map[string][]SubStateEntry, len(b.subscriptions))
+	for name, sub := range b.subscriptions {
+		states[name] = sub.ExportState()
+	}
+	return states
 }
 
 // SnapshotMessages 返回存储中所有消息的拷贝。

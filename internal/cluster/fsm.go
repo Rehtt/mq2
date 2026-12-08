@@ -15,8 +15,9 @@ import (
 
 // FSM 实现 raft.FSM，内部持有一个 Broker 实例。
 type FSM struct {
-	mu     sync.Mutex
-	broker *broker.Broker
+	mu                 sync.Mutex
+	broker             *broker.Broker
+	consumptionEnabled bool
 }
 
 func NewFSM(b *broker.Broker) *FSM {
@@ -24,7 +25,21 @@ func NewFSM(b *broker.Broker) *FSM {
 }
 
 func (f *FSM) Broker() *broker.Broker {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.broker
+}
+
+// SetConsumption 将领导权变化与快照恢复串行化。
+func (f *FSM) SetConsumption(enabled bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.consumptionEnabled = enabled
+	if enabled {
+		f.broker.EnableConsumption()
+	} else {
+		f.broker.DisableConsumption()
+	}
 }
 
 // Apply 实现 raft.FSM.Apply。反序列化 RaftCommand 后调用对应 Broker 方法。
@@ -169,7 +184,6 @@ func (f *FSM) Restore(rc io.ReadCloser) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	f.broker.Close()
 	newBroker, err := broker.NewForCluster(broker.StoreConfig{}, 0)
 	if err != nil {
 		return fmt.Errorf("恢复时创建 broker 失败: %w", err)
@@ -180,7 +194,11 @@ func (f *FSM) Restore(rc io.ReadCloser) error {
 		return err
 	}
 
+	f.broker.Close()
 	f.broker = newBroker
+	if f.consumptionEnabled {
+		newBroker.EnableConsumption()
+	}
 	return nil
 }
 

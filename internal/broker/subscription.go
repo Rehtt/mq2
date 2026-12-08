@@ -2,7 +2,9 @@ package broker
 
 import (
 	"container/heap"
+	"fmt"
 	"log"
+	"sort"
 	"sync"
 	"time"
 
@@ -24,6 +26,23 @@ type InternalMessage struct {
 type unackedEntry struct {
 	msg      *InternalMessage
 	deadline time.Time
+}
+
+type SubStateKind int32
+
+const (
+	SubStateUnknown SubStateKind = iota
+	SubStatePending
+	SubStateOverflow
+	SubStateDelayed
+	SubStateUnacked
+)
+
+type SubStateEntry struct {
+	MessageID    string
+	Kind         SubStateKind
+	DeliverCount int32
+	Deadline     time.Time
 }
 
 type consumer struct {
@@ -125,6 +144,71 @@ func newSubscriptionCore(name, topicName string, ackDeadline time.Duration, crea
 	}
 	heap.Init(&s.delayed)
 	return s
+}
+
+// ExportState 按队列导出未完成消息，保留队列顺序和延时堆的布局。
+func (s *Subscription) ExportState() []SubStateEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entries := make([]SubStateEntry, 0, len(s.pending)+len(s.overflow)+len(s.delayed)+len(s.unacked))
+	for _, msg := range s.pending {
+		entries = append(entries, SubStateEntry{MessageID: msg.ID, Kind: SubStatePending, DeliverCount: msg.DeliverCount})
+	}
+	for _, id := range s.overflow {
+		entries = append(entries, SubStateEntry{MessageID: id, Kind: SubStateOverflow})
+	}
+	for _, msg := range s.delayed {
+		entries = append(entries, SubStateEntry{MessageID: msg.ID, Kind: SubStateDelayed, DeliverCount: msg.DeliverCount})
+	}
+	unackedStart := len(entries)
+	for id, entry := range s.unacked {
+		entries = append(entries, SubStateEntry{MessageID: id, Kind: SubStateUnacked, DeliverCount: entry.msg.DeliverCount, Deadline: entry.deadline.UTC()})
+	}
+	unacked := entries[unackedStart:]
+	sort.Slice(unacked, func(i, j int) bool { return unacked[i].MessageID < unacked[j].MessageID })
+	return entries
+}
+
+// ImportState 在未启动的空订阅中直接恢复队列，不经过投递或流控。
+func (s *Subscription) ImportState(entries []SubStateEntry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running || s.closed || len(s.pending)+len(s.overflow)+len(s.delayed)+len(s.unacked) != 0 {
+		return fmt.Errorf("订阅 %q 必须未运行、未关闭且队列为空才能导入状态", s.Name)
+	}
+	skipped := 0
+	for _, entry := range entries {
+		var msg *InternalMessage
+		if s.store != nil {
+			msg = s.store.Get(entry.MessageID)
+		}
+		if msg == nil {
+			skipped++
+			continue
+		}
+		msg.DeliverCount = entry.DeliverCount
+		switch entry.Kind {
+		case SubStatePending:
+			s.pending = append(s.pending, msg)
+		case SubStateOverflow:
+			s.overflow = append(s.overflow, msg.ID)
+			continue
+		case SubStateDelayed:
+			heap.Push(&s.delayed, msg)
+		case SubStateUnacked:
+			if _, exists := s.unacked[msg.ID]; exists {
+				return fmt.Errorf("订阅 %q 的未确认消息 %q 重复", s.Name, msg.ID)
+			}
+			s.unacked[msg.ID] = &unackedEntry{msg: msg, deadline: entry.Deadline}
+		default:
+			return fmt.Errorf("订阅 %q 的消息 %q 状态未知: %d", s.Name, msg.ID, entry.Kind)
+		}
+		s.budgetForceAcquire(msg)
+	}
+	if skipped > 0 {
+		log.Printf("订阅 %q 恢复时跳过 %d 条缺少正文的消息", s.Name, skipped)
+	}
+	return nil
 }
 
 // targetPending 根据当前消费速度算出这个订阅适合在内存里留多少消息。
@@ -553,6 +637,7 @@ func (s *Subscription) timerLoop(stop <-chan struct{}) {
 		nextWakeup.Reset(d)
 	}
 
+	resetTimer()
 	for {
 		select {
 		case <-stop:

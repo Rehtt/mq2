@@ -130,11 +130,10 @@ func (s *Shard) leadershipMonitor() {
 	for isLeader := range s.raft.LeaderCh() {
 		if isLeader {
 			log.Printf("shard %d: 成为 leader", s.id)
-			s.fsm.Broker().EnableConsumption()
 		} else {
 			log.Printf("shard %d: 不再是 leader", s.id)
-			s.fsm.Broker().DisableConsumption()
 		}
+		s.fsm.SetConsumption(isLeader)
 	}
 }
 
