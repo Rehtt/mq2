@@ -8,7 +8,7 @@ PROTO_OUT      := api/mq
 PROTO_INT_SRC  := proto/internal/persist.proto
 PROTO_CLU_SRC  := proto/internal/command.proto
 
-.PHONY: all build server example proto proto-internal proto-cluster clean run stop tidy vet test fmt
+.PHONY: all build server example proto proto-internal proto-cluster clean run stop tidy vet test fmt lint
 
 all: proto build
 
@@ -57,6 +57,12 @@ fmt:
 	gofmt -w .
 
 vet:
+	go vet ./...
+
+lint:
+	@files="$$(gofmt -l .)"; result=$$?; \
+	if [ -n "$$files" ]; then printf '%s\n' "$$files"; exit 1; fi; \
+	exit $$result
 	go vet ./...
 
 test:

@@ -152,17 +152,10 @@ func (n *Node) getShard(topicName string) *Shard {
 
 // shardLeaderGRPCAddr 通过 raft leader 的 raft 地址反查 gRPC 地址。
 func (n *Node) shardLeaderGRPCAddr(s *Shard) (string, error) {
-	raftAddr, _ := s.raft.LeaderWithID()
+	raftAddr, leaderID := s.raft.LeaderWithID()
 	if raftAddr == "" {
 		return "", fmt.Errorf("shard %d: 无 leader", s.id)
 	}
-	// 在 peers 中查找 raft 地址对应的 gRPC 地址
-	for _, p := range n.peerAddrs {
-		_ = p
-	}
-	// 简化：通过 leader ID 查找
-	leaderAddr, leaderID := s.raft.LeaderWithID()
-	_ = leaderAddr
 	if grpcAddr, ok := n.peerAddrs[string(leaderID)]; ok {
 		return grpcAddr, nil
 	}
