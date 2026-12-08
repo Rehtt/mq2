@@ -28,8 +28,9 @@ type MessageStore struct {
 	logPath string
 	logFile *os.File
 
-	stopCh   chan struct{}
-	stopOnce sync.Once
+	stopCh          chan struct{}
+	closed          bool
+	lateStoreLogged bool
 }
 
 type storedEntry struct {
@@ -65,11 +66,13 @@ func NewMessageStore(cfg StoreConfig) (*MessageStore, error) {
 			return nil, fmt.Errorf("加载历史消息失败: %w", err)
 		}
 
-		f, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-		if err != nil {
-			return nil, fmt.Errorf("打开消息日志失败: %w", err)
+		if s.logFile == nil {
+			f, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err != nil {
+				return nil, fmt.Errorf("打开消息日志失败: %w", err)
+			}
+			s.logFile = f
 		}
-		s.logFile = f
 	}
 
 	go s.cleanupLoop()
@@ -86,25 +89,27 @@ func estimateSize(msg *InternalMessage) int64 {
 
 // Store 保存一份消息快照；如果开了落盘，也会顺手写文件。
 func (s *MessageStore) Store(msg *InternalMessage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	cp := *msg
-	now := time.Now()
 	entry := &storedEntry{
 		msg:      &cp,
-		storedAt: now,
+		storedAt: time.Now(),
 		size:     estimateSize(msg),
 	}
 
-	s.mu.Lock()
+	if s.logFile != nil {
+		if err := writeFrame(s.logFile, toRecord(entry)); err != nil {
+			log.Printf("消息落盘失败: %v", err)
+		}
+	} else if s.closed && !s.lateStoreLogged {
+		log.Print("消息存储已关闭，后续写入的消息只保存在内存中")
+		s.lateStoreLogged = true
+	}
 	s.index[msg.ID] = entry
 	s.ordered = append(s.ordered, entry)
 	s.currentBytes += entry.size
-	s.mu.Unlock()
-
-	if s.logFile != nil {
-		if err := s.appendToDisk(entry); err != nil {
-			log.Printf("消息落盘失败: %v", err)
-		}
-	}
 }
 
 // Get 按 ID 取消息。
@@ -166,22 +171,22 @@ func fromRecord(r *persistpb.Record) *storedEntry {
 	}
 }
 
+func encodeFrame(rec *persistpb.Record) ([]byte, error) {
+	frame, err := (proto.MarshalOptions{}).MarshalAppend(make([]byte, 4), rec)
+	if err != nil {
+		return nil, err
+	}
+	binary.BigEndian.PutUint32(frame[:4], uint32(len(frame)-4))
+	return frame, nil
+}
+
 func writeFrame(w io.Writer, rec *persistpb.Record) error {
-	data, err := proto.Marshal(rec)
+	frame, err := encodeFrame(rec)
 	if err != nil {
 		return err
 	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(data)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	_, err = w.Write(data)
+	_, err = w.Write(frame)
 	return err
-}
-
-func (s *MessageStore) appendToDisk(entry *storedEntry) error {
-	return writeFrame(s.logFile, toRecord(entry))
 }
 
 func (s *MessageStore) loadFromDisk() error {
@@ -202,7 +207,12 @@ func (s *MessageStore) loadFromDisk() error {
 	var hdr [4]byte
 	for {
 		if _, err := io.ReadFull(r, hdr[:]); err != nil {
-			if err == io.EOF || err == io.ErrUnexpectedEOF {
+			if err == io.EOF {
+				break
+			}
+			if err == io.ErrUnexpectedEOF {
+				log.Print("消息日志末尾帧头截断，跳过不完整帧")
+				skipped++
 				break
 			}
 			return fmt.Errorf("读取帧头失败: %w", err)
@@ -213,8 +223,9 @@ func (s *MessageStore) loadFromDisk() error {
 		}
 		buf := make([]byte, size)
 		if _, err := io.ReadFull(r, buf); err != nil {
-			if err == io.ErrUnexpectedEOF {
-				log.Printf("消息日志末尾截断，跳过不完整帧")
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				log.Print("消息日志末尾帧体截断，跳过不完整帧")
+				skipped++
 				break
 			}
 			return fmt.Errorf("读取帧体失败: %w", err)
@@ -255,70 +266,53 @@ func (s *MessageStore) loadFromDisk() error {
 	log.Printf("消息存储恢复完成：载入 %d 条，跳过 %d 条", loaded, skipped)
 
 	if skipped > 0 {
-		if err := s.compactLocked(); err != nil {
-			log.Printf("启动后的日志整理失败: %v", err)
+		if err := s.writeEntries(s.ordered); err != nil {
+			return fmt.Errorf("启动时整理消息日志失败: %w", err)
 		}
 	}
 	return nil
 }
 
-// compact 会把当前还保留的数据重写到日志文件里。
-func (s *MessageStore) compact() {
-	s.mu.RLock()
-	entries := make([]*storedEntry, len(s.ordered))
-	copy(entries, s.ordered)
-	s.mu.RUnlock()
-
-	if err := s.writeEntries(entries); err != nil {
-		log.Printf("整理消息日志失败: %v", err)
-	}
-}
-
-// compactLocked 给启动恢复阶段用。
-func (s *MessageStore) compactLocked() error {
-	return s.writeEntries(s.ordered)
-}
-
-func (s *MessageStore) writeEntries(entries []*storedEntry) error {
+// writeEntries 仅在启动恢复或持有写锁时调用。整理期间会阻塞 Store 和 Get，
+// 避免并发追加仍写进即将被替换的旧文件。
+func (s *MessageStore) writeEntries(entries []*storedEntry) (err error) {
 	tmpPath := s.logPath + ".tmp"
-	f, err := os.Create(tmpPath)
+	// 先以追加模式打开临时文件，Rename 成功后直接沿用句柄，不再重新打开。
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(tmpPath)
+		}
+	}()
 
 	w := bufio.NewWriter(f)
 	for _, entry := range entries {
 		if err := writeFrame(w, toRecord(entry)); err != nil {
-			f.Close()
-			os.Remove(tmpPath)
 			return err
 		}
 	}
 	if err := w.Flush(); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmpPath)
 		return err
 	}
-	f.Close()
 
 	if err := os.Rename(tmpPath, s.logPath); err != nil {
-		os.Remove(tmpPath)
 		return err
 	}
 
-	if s.logFile != nil {
-		s.logFile.Close()
+	old := s.logFile
+	s.logFile = f
+	if old != nil {
+		if err := old.Close(); err != nil {
+			log.Printf("关闭已替换的消息日志失败: %v", err)
+		}
 	}
-	newF, err := os.OpenFile(s.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
-		return err
-	}
-	s.logFile = newF
 	return nil
 }
 
@@ -338,50 +332,52 @@ func (s *MessageStore) cleanupLoop() {
 }
 
 func (s *MessageStore) evict() {
-	now := time.Now()
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
 
+	now := time.Now()
 	cutoff := 0
-
+	remainingBytes := s.currentBytes
 	for cutoff < len(s.ordered) {
 		entry := s.ordered[cutoff]
-		if now.Sub(entry.storedAt) < s.retentionTTL {
+		overLimit := s.maxBytes > 0 && remainingBytes > s.maxBytes
+		if !overLimit && now.Sub(entry.storedAt) < s.retentionTTL {
 			break
 		}
-		delete(s.index, entry.msg.ID)
-		s.currentBytes -= entry.size
+		remainingBytes -= entry.size
 		cutoff++
 	}
-
-	if s.maxBytes > 0 {
-		for cutoff < len(s.ordered) && s.currentBytes > s.maxBytes {
-			entry := s.ordered[cutoff]
-			delete(s.index, entry.msg.ID)
-			s.currentBytes -= entry.size
-			cutoff++
+	if cutoff == 0 {
+		return
+	}
+	if s.logFile != nil {
+		if err := s.writeEntries(s.ordered[cutoff:]); err != nil {
+			log.Printf("整理消息日志失败，保留原消息等待重试: %v", err)
+			return
 		}
 	}
-
-	if cutoff > 0 {
-		for i := 0; i < cutoff; i++ {
-			s.ordered[i] = nil
-		}
-		s.ordered = s.ordered[cutoff:]
+	for _, entry := range s.ordered[:cutoff] {
+		delete(s.index, entry.msg.ID)
 	}
-	s.mu.Unlock()
-
-	// 内存里清掉以后，把磁盘文件也顺手收一收。
-	if cutoff > 0 && s.logFile != nil {
-		s.compact()
-	}
+	clear(s.ordered[:cutoff])
+	s.ordered = s.ordered[cutoff:]
+	s.currentBytes = remainingBytes
 }
 
 func (s *MessageStore) Close() {
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-		if s.logFile != nil {
-			s.logFile.Sync()
-			s.logFile.Close()
-		}
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.closed = true
+	close(s.stopCh)
+	if s.logFile != nil {
+		s.logFile.Sync()
+		s.logFile.Close()
+		s.logFile = nil
+	}
 }

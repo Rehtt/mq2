@@ -1,9 +1,12 @@
 package broker
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -218,6 +221,194 @@ func TestStoreLogFileCreated(t *testing.T) {
 	}
 	if info.Size() == 0 {
 		t.Error("日志文件为空")
+	}
+}
+
+func openTestStore(t *testing.T, cfg StoreConfig) *MessageStore {
+	t.Helper()
+	store, err := NewMessageStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+func TestStoreConcurrentAppendReopen(t *testing.T) {
+	const workers, perWorker = 32, 200
+	cfg := StoreConfig{DataDir: t.TempDir()}
+	store := openTestStore(t, cfg)
+	start := make(chan struct{})
+	var writers sync.WaitGroup
+	for worker := range workers {
+		writers.Go(func() {
+			<-start
+			for seq := range perWorker {
+				id := fmt.Sprintf("%d-%d", worker, seq)
+				store.Store(&InternalMessage{ID: id, Payload: []byte("payload:" + id)})
+			}
+		})
+	}
+	close(start)
+	writers.Wait()
+	store.Close()
+
+	reopened := openTestStore(t, cfg)
+	if count, _ := reopened.Stats(); count != workers*perWorker {
+		t.Fatalf("重启后有 %d 条消息，期望 %d 条", count, workers*perWorker)
+	}
+	for worker := range workers {
+		for seq := range perWorker {
+			id := fmt.Sprintf("%d-%d", worker, seq)
+			if msg := reopened.Get(id); msg == nil || string(msg.Payload) != "payload:"+id {
+				t.Fatalf("重启后消息 %s 缺失或内容不符：%v", id, msg)
+			}
+		}
+	}
+}
+
+func TestStoreEvictDuringAppend(t *testing.T) {
+	cfg := StoreConfig{DataDir: t.TempDir(), MaxBytes: 1024}
+	store := openTestStore(t, cfg)
+	batchWritten := make(chan struct{})
+	go func() {
+		defer close(batchWritten)
+		for seq := range 1024 {
+			store.Store(&InternalMessage{ID: fmt.Sprintf("msg-%04d", seq)})
+			if (seq+1)%32 == 0 {
+				batchWritten <- struct{}{}
+			}
+		}
+	}()
+	for range batchWritten {
+		store.evict()
+	}
+	store.evict()
+	orderedIDs := func(store *MessageStore) []string {
+		store.mu.RLock()
+		defer store.mu.RUnlock()
+		ids := make([]string, len(store.ordered))
+		for pos, entry := range store.ordered {
+			ids[pos] = entry.msg.ID
+		}
+		return ids
+	}
+	want := orderedIDs(store)
+	if count, size := store.Stats(); count == 0 || count >= 1024 || size > cfg.MaxBytes {
+		t.Fatalf("淘汰后消息数或大小异常：%d 条，%d 字节", count, size)
+	}
+	store.Close()
+	reopened := openTestStore(t, StoreConfig{DataDir: cfg.DataDir})
+	if got := orderedIDs(reopened); !slices.Equal(got, want) {
+		t.Fatalf("重启后日志与内存不一致：得到 %v，期望 %v", got, want)
+	}
+}
+
+func TestStoreEvictRewriteFailureRetries(t *testing.T) {
+	cfg := StoreConfig{DataDir: t.TempDir(), MaxBytes: 200}
+	store := openTestStore(t, cfg)
+	store.Store(&InternalMessage{ID: "first"})
+	store.Store(&InternalMessage{ID: "second"})
+	_, beforeSize := store.Stats()
+	before, err := os.ReadFile(store.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpPath := store.logPath + ".tmp"
+	if err := os.Mkdir(tmpPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store.evict()
+	if count, size := store.Stats(); count != 2 || size != beforeSize || store.Get("first") == nil || store.Get("second") == nil {
+		t.Fatalf("整理失败改变了内存状态：%d 条，%d 字节", count, size)
+	}
+	after, err := os.ReadFile(store.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, before) {
+		t.Fatal("整理失败改变了旧日志内容")
+	}
+	if err := os.Remove(tmpPath); err != nil {
+		t.Fatal(err)
+	}
+	store.evict()
+	if count, _ := store.Stats(); count != 1 || store.Get("second") == nil {
+		t.Fatal("重试后内存中应只保留第二条消息")
+	}
+	store.Close()
+	reopened := openTestStore(t, StoreConfig{DataDir: cfg.DataDir})
+	if count, _ := reopened.Stats(); count != 1 || reopened.Get("second") == nil {
+		t.Fatal("重试后日志中应只保留第二条消息")
+	}
+}
+
+func TestStoreTruncatedTailThenAppend(t *testing.T) {
+	for _, tail := range []struct {
+		name string
+		keep int64
+	}{{"帧头不完整", 2}, {"只有帧头", 4}, {"帧体缺少三字节", -3}} {
+		t.Run(tail.name, func(t *testing.T) {
+			cfg := StoreConfig{DataDir: t.TempDir()}
+			store := openTestStore(t, cfg)
+			for _, id := range []string{"first", "second"} {
+				store.Store(&InternalMessage{ID: id, Payload: []byte(id)})
+			}
+			prefix, err := os.Stat(store.logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store.Store(&InternalMessage{ID: "partial"})
+			store.Close()
+			size := prefix.Size() + tail.keep
+			if tail.keep < 0 {
+				full, err := os.Stat(store.logPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size = full.Size() + tail.keep
+			}
+			if err := os.Truncate(store.logPath, size); err != nil {
+				t.Fatal(err)
+			}
+			repaired := openTestStore(t, cfg)
+			if count, _ := repaired.Stats(); count != 2 || repaired.Get("partial") != nil {
+				t.Fatalf("截断后应只载入两条完整消息，实际 %d 条", count)
+			}
+			repaired.Store(&InternalMessage{ID: "new", Payload: []byte("new")})
+			repaired.Close()
+			reopened := openTestStore(t, cfg)
+			for _, id := range []string{"first", "second", "new"} {
+				if msg := reopened.Get(id); msg == nil || string(msg.Payload) != id {
+					t.Fatalf("再次重启后消息 %s 缺失或内容不符：%v", id, msg)
+				}
+			}
+		})
+	}
+}
+
+func TestStoreCloseThenStore(t *testing.T) {
+	cfg := StoreConfig{DataDir: t.TempDir()}
+	store := openTestStore(t, cfg)
+	store.Store(&InternalMessage{ID: "persisted"})
+	store.Close()
+	store.Close()
+	var writers sync.WaitGroup
+	for _, id := range []string{"late-1", "late-2"} {
+		writers.Go(func() { store.Store(&InternalMessage{ID: id, Payload: []byte(id)}) })
+	}
+	writers.Wait()
+	reopened := openTestStore(t, cfg)
+	if reopened.Get("persisted") == nil {
+		t.Fatal("重启后找不到关闭前的消息")
+	}
+	for _, id := range []string{"late-1", "late-2"} {
+		if msg := store.Get(id); msg == nil || string(msg.Payload) != id || reopened.Get(id) != nil {
+			t.Fatalf("关闭后写入的 %s 应只在原存储的内存中可见", id)
+		}
+	}
+	if store.logFile != nil {
+		t.Fatal("关闭后仍保留日志文件句柄")
 	}
 }
 
