@@ -61,7 +61,7 @@ func (b *Broker) CreateTopicAt(name string, createdAt time.Time) (*Topic, error)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, exists := b.topics[name]; exists {
-		return nil, fmt.Errorf("topic %q 已存在", name)
+		return nil, fmt.Errorf("%w: %q", ErrTopicExists, name)
 	}
 	t := NewTopicWithTime(name, createdAt)
 	b.topics[name] = t
@@ -73,7 +73,7 @@ func (b *Broker) DeleteTopic(name string) error {
 	defer b.mu.Unlock()
 	t, exists := b.topics[name]
 	if !exists {
-		return fmt.Errorf("找不到 topic %q", name)
+		return fmt.Errorf("%w: %q", ErrTopicNotFound, name)
 	}
 	for _, subName := range t.SubscriptionNames() {
 		delete(b.subscriptions, subName)
@@ -111,11 +111,11 @@ func (b *Broker) CreateSubscriptionAt(name, topicName string, ackDeadline time.D
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if _, exists := b.subscriptions[name]; exists {
-		return nil, fmt.Errorf("subscription %q 已存在", name)
+		return nil, fmt.Errorf("%w: %q", ErrSubscriptionExists, name)
 	}
 	t, exists := b.topics[topicName]
 	if !exists {
-		return nil, fmt.Errorf("找不到 topic %q", topicName)
+		return nil, fmt.Errorf("%w: %q", ErrTopicNotFound, topicName)
 	}
 	sub := NewSubscriptionAt(name, topicName, ackDeadline, createdAt, b.store, b.budget)
 	if err := t.AddSubscription(sub); err != nil {
@@ -134,7 +134,7 @@ func (b *Broker) DeleteSubscription(name string) error {
 	defer b.mu.Unlock()
 	sub, exists := b.subscriptions[name]
 	if !exists {
-		return fmt.Errorf("找不到 subscription %q", name)
+		return fmt.Errorf("%w: %q", ErrSubscriptionNotFound, name)
 	}
 	t, ok := b.topics[sub.TopicName]
 	if ok {
@@ -168,7 +168,7 @@ func (b *Broker) Publish(topicName string, messages []RawMessage) ([]string, err
 	t, exists := b.topics[topicName]
 	b.mu.RUnlock()
 	if !exists {
-		return nil, fmt.Errorf("找不到 topic %q", topicName)
+		return nil, fmt.Errorf("%w: %q", ErrTopicNotFound, topicName)
 	}
 
 	ids := make([]string, len(messages))
@@ -199,7 +199,7 @@ func (b *Broker) Publish(topicName string, messages []RawMessage) ([]string, err
 func (b *Broker) Pull(subscriptionName string, maxMessages int, visibilityTimeout time.Duration) ([]*InternalMessage, error) {
 	sub, ok := b.GetSubscription(subscriptionName)
 	if !ok {
-		return nil, fmt.Errorf("找不到 subscription %q", subscriptionName)
+		return nil, fmt.Errorf("%w: %q", ErrSubscriptionNotFound, subscriptionName)
 	}
 	return sub.Pull(maxMessages, visibilityTimeout), nil
 }
@@ -208,7 +208,7 @@ func (b *Broker) Pull(subscriptionName string, maxMessages int, visibilityTimeou
 func (b *Broker) ModifyAckDeadline(subscriptionName string, messageIDs []string, newDeadline time.Duration) error {
 	sub, ok := b.GetSubscription(subscriptionName)
 	if !ok {
-		return fmt.Errorf("找不到 subscription %q", subscriptionName)
+		return fmt.Errorf("%w: %q", ErrSubscriptionNotFound, subscriptionName)
 	}
 	sub.ModifyAckDeadline(messageIDs, newDeadline)
 	return nil
@@ -233,7 +233,7 @@ func (b *Broker) StoreStats() (count int, totalBytes int64) {
 func (b *Broker) Acknowledge(subscriptionName string, messageIDs []string) error {
 	sub, ok := b.GetSubscription(subscriptionName)
 	if !ok {
-		return fmt.Errorf("找不到 subscription %q", subscriptionName)
+		return fmt.Errorf("%w: %q", ErrSubscriptionNotFound, subscriptionName)
 	}
 	sub.Ack(messageIDs)
 	return nil
@@ -247,7 +247,7 @@ func (b *Broker) ApplyPublish(topicName string, msgs []*InternalMessage) error {
 	t, exists := b.topics[topicName]
 	b.mu.RUnlock()
 	if !exists {
-		return fmt.Errorf("找不到 topic %q", topicName)
+		return fmt.Errorf("%w: %q", ErrTopicNotFound, topicName)
 	}
 	for _, msg := range msgs {
 		b.store.Store(msg)

@@ -145,7 +145,7 @@ func (s *Shard) IsLeader() bool {
 func (s *Shard) LeaderAddr() (string, error) {
 	addr, _ := s.raft.LeaderWithID()
 	if addr == "" {
-		return "", fmt.Errorf("shard %d: 没有可用的 leader", s.id)
+		return "", fmt.Errorf("shard %d: %w", s.id, ErrNoLeader)
 	}
 	return string(addr), nil
 }
@@ -246,7 +246,7 @@ func (s *Shard) Pull(subscription string, maxMessages int, visibilityTimeout tim
 	if visibilityTimeout <= 0 {
 		sub, ok := s.fsm.Broker().GetSubscription(subscription)
 		if !ok {
-			return nil, fmt.Errorf("找不到 subscription %q", subscription)
+			return nil, fmt.Errorf("%w: %q", broker.ErrSubscriptionNotFound, subscription)
 		}
 		visibilityTimeout = sub.AckDeadline
 	}

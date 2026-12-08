@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"time"
 
 	pb "github.com/Rehtt/mq2/api/mq"
 	"github.com/Rehtt/mq2/internal/broker"
 	"github.com/Rehtt/mq2/internal/cluster"
+	"github.com/hashicorp/raft"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -32,6 +35,27 @@ func (s *Service) isCluster() bool {
 	return s.node != nil
 }
 
+func toStatus(err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	var code codes.Code
+	switch {
+	case errors.Is(err, broker.ErrTopicNotFound), errors.Is(err, broker.ErrSubscriptionNotFound):
+		code = codes.NotFound
+	case errors.Is(err, broker.ErrTopicExists), errors.Is(err, broker.ErrSubscriptionExists):
+		code = codes.AlreadyExists
+	case errors.Is(err, cluster.ErrNoLeader), errors.Is(err, raft.ErrNotLeader), errors.Is(err, raft.ErrLeadershipLost):
+		code = codes.Unavailable
+	default:
+		code = codes.Internal
+	}
+	return status.Error(code, err.Error())
+}
+
 // ─── Topic ──────────────────────────────────────────────────────────────────
 
 func (s *Service) CreateTopic(_ context.Context, req *pb.CreateTopicRequest) (*pb.CreateTopicResponse, error) {
@@ -41,31 +65,34 @@ func (s *Service) CreateTopic(_ context.Context, req *pb.CreateTopicRequest) (*p
 
 	if s.isCluster() {
 		if err := s.node.CreateTopic(req.GetName()); err != nil {
-			return nil, status.Errorf(codes.AlreadyExists, "%v", err)
+			return nil, toStatus(err)
 		}
 		t, ok := s.node.GetTopic(req.GetName())
 		if !ok {
-			return nil, status.Error(codes.Internal, "topic 创建后无法读取")
+			return nil, toStatus(errors.New("topic 创建后无法读取"))
 		}
 		return &pb.CreateTopicResponse{Topic: topicToProto(t)}, nil
 	}
 
 	t, err := s.broker.CreateTopic(req.GetName())
 	if err != nil {
-		return nil, status.Errorf(codes.AlreadyExists, "%v", err)
+		return nil, toStatus(err)
 	}
 	return &pb.CreateTopicResponse{Topic: topicToProto(t)}, nil
 }
 
 func (s *Service) DeleteTopic(_ context.Context, req *pb.DeleteTopicRequest) (*emptypb.Empty, error) {
+	if req.GetName() == "" {
+		return nil, status.Error(codes.InvalidArgument, "topic 名不能为空")
+	}
 	if s.isCluster() {
 		if err := s.node.DeleteTopic(req.GetName()); err != nil {
-			return nil, status.Errorf(codes.NotFound, "%v", err)
+			return nil, toStatus(err)
 		}
 		return &emptypb.Empty{}, nil
 	}
 	if err := s.broker.DeleteTopic(req.GetName()); err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		return nil, toStatus(err)
 	}
 	return &emptypb.Empty{}, nil
 }
@@ -99,31 +126,34 @@ func (s *Service) CreateSubscription(_ context.Context, req *pb.CreateSubscripti
 
 	if s.isCluster() {
 		if err := s.node.CreateSubscription(req.GetName(), req.GetTopic(), deadline); err != nil {
-			return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+			return nil, toStatus(err)
 		}
 		sub, ok := s.node.GetSubscription(req.GetName())
 		if !ok {
-			return nil, status.Error(codes.Internal, "subscription 创建后无法读取")
+			return nil, toStatus(errors.New("subscription 创建后无法读取"))
 		}
 		return &pb.CreateSubscriptionResponse{Subscription: subToProto(sub)}, nil
 	}
 
 	sub, err := s.broker.CreateSubscription(req.GetName(), req.GetTopic(), deadline)
 	if err != nil {
-		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+		return nil, toStatus(err)
 	}
 	return &pb.CreateSubscriptionResponse{Subscription: subToProto(sub)}, nil
 }
 
 func (s *Service) DeleteSubscription(_ context.Context, req *pb.DeleteSubscriptionRequest) (*emptypb.Empty, error) {
+	if req.GetName() == "" {
+		return nil, status.Error(codes.InvalidArgument, "subscription 名不能为空")
+	}
 	if s.isCluster() {
 		if err := s.node.DeleteSubscription(req.GetName()); err != nil {
-			return nil, status.Errorf(codes.NotFound, "%v", err)
+			return nil, toStatus(err)
 		}
 		return &emptypb.Empty{}, nil
 	}
 	if err := s.broker.DeleteSubscription(req.GetName()); err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		return nil, toStatus(err)
 	}
 	return &emptypb.Empty{}, nil
 }
@@ -152,14 +182,14 @@ func (s *Service) Publish(_ context.Context, req *pb.PublishRequest) (*pb.Publis
 	if s.isCluster() {
 		ids, err := s.node.Publish(req.GetTopic(), raws)
 		if err != nil {
-			return nil, status.Errorf(codes.Internal, "%v", err)
+			return nil, toStatus(err)
 		}
 		return &pb.PublishResponse{MessageIds: ids}, nil
 	}
 
 	ids, err := s.broker.Publish(req.GetTopic(), raws)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		return nil, toStatus(err)
 	}
 	return &pb.PublishResponse{MessageIds: ids}, nil
 }
@@ -167,19 +197,18 @@ func (s *Service) Publish(_ context.Context, req *pb.PublishRequest) (*pb.Publis
 // ─── Subscribe (Push mode: server-side streaming) ───────────────────────────
 
 func (s *Service) Subscribe(req *pb.SubscribeRequest, stream pb.MQService_SubscribeServer) error {
+	if req.GetSubscription() == "" {
+		return status.Error(codes.InvalidArgument, "subscription 不能为空")
+	}
 	var sub *broker.Subscription
+	var ok bool
 	if s.isCluster() {
-		var ok bool
 		sub, ok = s.node.GetSubscription(req.GetSubscription())
-		if !ok {
-			return status.Errorf(codes.NotFound, "找不到订阅 %q", req.GetSubscription())
-		}
 	} else {
-		var ok bool
 		sub, ok = s.broker.GetSubscription(req.GetSubscription())
-		if !ok {
-			return status.Errorf(codes.NotFound, "找不到订阅 %q", req.GetSubscription())
-		}
+	}
+	if !ok {
+		return toStatus(fmt.Errorf("%w: %q", broker.ErrSubscriptionNotFound, req.GetSubscription()))
 	}
 
 	consumerID, ch := sub.AddConsumer()
@@ -197,7 +226,7 @@ func (s *Service) Subscribe(req *pb.SubscribeRequest, stream pb.MQService_Subscr
 				return nil
 			}
 			if err := stream.Send(msgToProto(msg, sub.Name)); err != nil {
-				return err
+				return toStatus(err)
 			}
 		}
 	}
@@ -223,7 +252,7 @@ func (s *Service) Pull(_ context.Context, req *pb.PullRequest) (*pb.PullResponse
 		msgs, err = s.broker.Pull(req.GetSubscription(), maxMessages, visibilityTimeout)
 	}
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		return nil, toStatus(err)
 	}
 
 	pbMsgs := make([]*pb.Message, len(msgs))
@@ -246,7 +275,7 @@ func (s *Service) Acknowledge(_ context.Context, req *pb.AcknowledgeRequest) (*e
 		err = s.broker.Acknowledge(req.GetSubscription(), req.GetMessageIds())
 	}
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		return nil, toStatus(err)
 	}
 	return &emptypb.Empty{}, nil
 }
@@ -268,7 +297,7 @@ func (s *Service) ModifyAckDeadline(_ context.Context, req *pb.ModifyAckDeadline
 		err = s.broker.ModifyAckDeadline(req.GetSubscription(), req.GetMessageIds(), newDeadline)
 	}
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		return nil, toStatus(err)
 	}
 	return &emptypb.Empty{}, nil
 }

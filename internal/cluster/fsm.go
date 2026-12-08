@@ -132,7 +132,7 @@ func (f *FSM) applyPull(data []byte) interface{} {
 	}
 	sub, ok := f.broker.GetSubscription(cmd.Subscription)
 	if !ok {
-		return fmt.Errorf("找不到 subscription %q", cmd.Subscription)
+		return fmt.Errorf("%w: %q", broker.ErrSubscriptionNotFound, cmd.Subscription)
 	}
 	deadline := time.Unix(0, cmd.DeadlineUnixNano)
 	return sub.PullAt(int(cmd.MaxMessages), deadline)
@@ -145,7 +145,7 @@ func (f *FSM) applyModifyAckDeadline(data []byte) interface{} {
 	}
 	sub, ok := f.broker.GetSubscription(cmd.Subscription)
 	if !ok {
-		return fmt.Errorf("找不到 subscription %q", cmd.Subscription)
+		return fmt.Errorf("%w: %q", broker.ErrSubscriptionNotFound, cmd.Subscription)
 	}
 	var deadline time.Time
 	if cmd.NewDeadlineUnixNano > 0 {
