@@ -117,19 +117,14 @@ func (b *Broker) CreateSubscriptionAt(name, topicName string, ackDeadline time.D
 	if !exists {
 		return nil, fmt.Errorf("找不到 topic %q", topicName)
 	}
-	var sub *Subscription
-	if b.enableDispatch {
-		sub = NewSubscription(name, topicName, ackDeadline, b.store, b.budget)
-	} else {
-		sub = NewSubscriptionAt(name, topicName, ackDeadline, createdAt, b.store, b.budget)
-	}
+	sub := NewSubscriptionAt(name, topicName, ackDeadline, createdAt, b.store, b.budget)
 	if err := t.AddSubscription(sub); err != nil {
 		sub.Close()
 		return nil, err
 	}
 	b.subscriptions[name] = sub
 	if b.enableDispatch {
-		go sub.Dispatch()
+		sub.StartDispatching()
 	}
 	return sub, nil
 }
@@ -265,16 +260,10 @@ func (b *Broker) ApplyPublish(topicName string, msgs []*InternalMessage) error {
 // 在 Raft 节点成为 shard leader 时调用。
 func (b *Broker) EnableConsumption() {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.enableDispatch = true
-	subs := make([]*Subscription, 0, len(b.subscriptions))
 	for _, sub := range b.subscriptions {
-		subs = append(subs, sub)
-	}
-	b.mu.Unlock()
-
-	for _, sub := range subs {
 		sub.StartDispatching()
-		go sub.Dispatch()
 	}
 }
 
@@ -282,14 +271,9 @@ func (b *Broker) EnableConsumption() {
 // 在 Raft 节点失去 shard leader 时调用。
 func (b *Broker) DisableConsumption() {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.enableDispatch = false
-	subs := make([]*Subscription, 0, len(b.subscriptions))
 	for _, sub := range b.subscriptions {
-		subs = append(subs, sub)
-	}
-	b.mu.Unlock()
-
-	for _, sub := range subs {
 		sub.StopDispatching()
 	}
 }

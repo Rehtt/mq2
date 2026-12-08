@@ -27,8 +27,9 @@ type unackedEntry struct {
 }
 
 type consumer struct {
-	id string
-	ch chan *InternalMessage
+	id     string
+	ch     chan *InternalMessage
+	closed bool
 }
 
 // ─── Delay Heap (min-heap by DeliverAfter) ──────────────────────────────────
@@ -51,11 +52,12 @@ func (h *delayHeap) Pop() any {
 // ─── Flow Control Constants ─────────────────────────────────────────────────
 
 const (
-	fcMinPending     = 1000 // 每个订阅至少在内存里留这么多待消费消息
-	fcRateBufferSecs = 30.0 // 目标积压量 = 当前消费速率 * 这个秒数
-	fcLoadBatch      = 500  // 每次从落盘消息里回填多少条
-	fcEMAAlpha       = 0.3  // 消费速率平滑系数
-	fcDispatchBatch  = 64   // 推模式每次批量取消息上限
+	fcMinPending          = 1000                 // 每个订阅至少在内存里留这么多待消费消息
+	fcRateBufferSecs      = 30.0                 // 目标积压量 = 当前消费速率 * 这个秒数
+	fcLoadBatch           = 500                  // 每次从落盘消息里回填多少条
+	fcEMAAlpha            = 0.3                  // 消费速率平滑系数
+	fcDispatchBatch       = 64                   // 推模式每次批量取消息上限
+	dispatchRetryInterval = 5 * time.Millisecond // 消费者通道腾出空间时没有通知，积压未送出时按此间隔重试
 )
 
 // ─── Subscription ───────────────────────────────────────────────────────────
@@ -73,7 +75,7 @@ type Subscription struct {
 	consumers []*consumer
 	notify    chan struct{}
 	closed    bool
-	stopOnce  sync.Once
+	running   bool
 	stopCh    chan struct{}
 
 	// overflow 里只放消息 ID，真正的消息体还在 store 里。
@@ -237,7 +239,13 @@ func (s *Subscription) AddConsumer() (string, <-chan *InternalMessage) {
 		id: uuid.New().String(),
 		ch: make(chan *InternalMessage, 64),
 	}
+	if s.closed {
+		c.closed = true
+		close(c.ch)
+		return c.id, c.ch
+	}
 	s.consumers = append(s.consumers, c)
+	s.signal()
 	return c.id, c.ch
 }
 
@@ -246,6 +254,7 @@ func (s *Subscription) RemoveConsumer(id string) {
 	defer s.mu.Unlock()
 	for i, c := range s.consumers {
 		if c.id == id {
+			c.closed = true
 			close(c.ch)
 			s.consumers = append(s.consumers[:i], s.consumers[i+1:]...)
 			return
@@ -273,70 +282,70 @@ func (s *Subscription) Ack(messageIDs []string) {
 
 // ─── Push dispatch ──────────────────────────────────────────────────────────
 
-// Dispatch 按轮询把消息批量分给推模式消费者。
-func (s *Subscription) Dispatch() {
+// dispatch 按轮询把消息批量分给推模式消费者。
+func (s *Subscription) dispatch(stop <-chan struct{}) {
+	defer s.signal()
 	var robin int
 	for {
 		select {
-		case <-s.stopCh:
+		case <-stop:
+			return
+		default:
+		}
+		sent, backlog := s.dispatchBatch(&robin)
+		if sent {
+			continue
+		}
+		var retry <-chan time.Time
+		if backlog {
+			retry = time.After(dispatchRetryInterval)
+		}
+		select {
+		case <-stop:
 			return
 		case <-s.notify:
-		}
-
-		for {
-			batches := s.pickBatch(&robin, fcDispatchBatch)
-			if batches == nil {
-				break
-			}
-			for c, msgs := range batches {
-				for _, msg := range msgs {
-					select {
-					case c.ch <- msg:
-					default:
-						s.mu.Lock()
-						s.pending = append([]*InternalMessage{msg}, s.pending...)
-						delete(s.unacked, msg.ID)
-						s.mu.Unlock()
-					}
-				}
-			}
+		case <-retry:
 		}
 	}
 }
 
-// pickBatch 一次加锁批量取出最多 maxBatch 条消息，按 round-robin 分给各 consumer。
-func (s *Subscription) pickBatch(robin *int, maxBatch int) map[*consumer][]*InternalMessage {
+// dispatchBatch 在同一临界区内取消息、尝试发送，并将未送出的消息放回队首。
+func (s *Subscription) dispatchBatch(robin *int) (sent, backlog bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if !s.running || len(s.consumers) == 0 {
+		return false, false
+	}
 	if len(s.pending) == 0 && len(s.overflow) > 0 {
 		s.loadOverflowLocked()
 	}
-
-	if len(s.pending) == 0 || len(s.consumers) == 0 {
-		return nil
+	if len(s.pending) == 0 {
+		return false, false
 	}
 
-	n := maxBatch
-	if n > len(s.pending) {
-		n = len(s.pending)
-	}
-
-	batches := make(map[*consumer][]*InternalMessage, len(s.consumers))
-	now := time.Now()
-	for i := 0; i < n; i++ {
-		msg := s.pending[i]
-		msg.DeliverCount++
-		s.unacked[msg.ID] = &unackedEntry{
-			msg:      msg,
-			deadline: now.Add(s.AckDeadline),
-		}
+	batch := s.pending[:min(fcDispatchBatch, len(s.pending))]
+	s.pending = s.pending[len(batch):]
+	retry := batch[:0]
+	deadline := time.Now().Add(s.AckDeadline)
+	for _, msg := range batch {
 		c := s.consumers[*robin%len(s.consumers)]
 		*robin++
-		batches[c] = append(batches[c], msg)
+		if c.closed || len(c.ch) == cap(c.ch) {
+			retry = append(retry, msg)
+			continue
+		}
+		delivery := *msg
+		delivery.DeliverCount++
+		c.ch <- &delivery
+		msg.DeliverCount++
+		s.unacked[msg.ID] = &unackedEntry{msg: msg, deadline: deadline}
+		sent = true
 	}
-	s.pending = s.pending[n:]
-	return batches
+	if len(retry) > 0 {
+		s.pending = append(retry, s.pending...)
+	}
+	return sent, len(s.pending) > 0
 }
 
 // ─── Pull mode ──────────────────────────────────────────────────────────────
@@ -518,7 +527,7 @@ func (s *Subscription) nextDeadline() (time.Time, bool) {
 	return earliest, !earliest.IsZero()
 }
 
-func (s *Subscription) timerLoop() {
+func (s *Subscription) timerLoop(stop <-chan struct{}) {
 	rateTicker := time.NewTicker(5 * time.Second)
 	defer rateTicker.Stop()
 	nextWakeup := time.NewTimer(time.Hour)
@@ -546,7 +555,7 @@ func (s *Subscription) timerLoop() {
 
 	for {
 		select {
-		case <-s.stopCh:
+		case <-stop:
 			return
 		case <-s.ackNotify:
 			s.tryLoadOverflow()
@@ -679,59 +688,58 @@ func (s *Subscription) ModifyAckDeadlineAt(messageIDs []string, newDeadline time
 
 // ─── Dispatch goroutine control ─────────────────────────────────────────────
 
-// StartDispatching 启动 timerLoop goroutine。可在创建后延迟调用。
+// StartDispatching 启动本轮调度和定时器，重复调用不会重复启动。
 func (s *Subscription) StartDispatching() {
 	s.mu.Lock()
-	alreadyClosed := s.closed
-	s.mu.Unlock()
-	if alreadyClosed {
+	defer s.mu.Unlock()
+	if s.closed || s.running {
 		return
 	}
-	go s.timerLoop()
+	s.running = true
+	stop := s.stopCh
+	go s.timerLoop(stop)
+	go s.dispatch(stop)
 }
 
 // StopDispatching 停止所有后台 goroutine（timerLoop + Dispatch），但不标记 closed，
 // 之后可以重新 StartDispatching。
 func (s *Subscription) StopDispatching() {
 	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	if !s.running {
 		return
 	}
-	s.mu.Unlock()
-
-	s.stopOnce.Do(func() {
-		close(s.stopCh)
-	})
-
-	// 重建 stopCh 和 stopOnce 以便后续重新启动。
-	s.mu.Lock()
+	close(s.stopCh)
 	s.stopCh = make(chan struct{})
-	s.stopOnce = sync.Once{}
-	s.mu.Unlock()
+	s.running = false
 }
 
 // ─── Lifecycle ──────────────────────────────────────────────────────────────
 
 func (s *Subscription) Close() {
-	s.stopOnce.Do(func() {
-		s.mu.Lock()
-		s.closed = true
-		// 关掉订阅前，把还留在内存里的消息都退账。
-		for _, msg := range s.pending {
-			s.budgetRelease(msg)
-		}
-		for _, msg := range s.delayed {
-			s.budgetRelease(msg)
-		}
-		for _, entry := range s.unacked {
-			s.budgetRelease(entry.msg)
-		}
-		for _, c := range s.consumers {
-			close(c.ch)
-		}
-		s.consumers = nil
-		s.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	if s.running {
 		close(s.stopCh)
-	})
+		s.running = false
+	}
+	s.closed = true
+	// 关掉订阅前，把还留在内存里的消息都退账。
+	for _, msg := range s.pending {
+		s.budgetRelease(msg)
+	}
+	for _, msg := range s.delayed {
+		s.budgetRelease(msg)
+	}
+	for _, entry := range s.unacked {
+		s.budgetRelease(entry.msg)
+	}
+	for _, c := range s.consumers {
+		c.closed = true
+		close(c.ch)
+	}
+	s.consumers = nil
 }
