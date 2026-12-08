@@ -6,10 +6,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hashicorp/raft"
 	"github.com/Rehtt/mq2/internal/broker"
 	"github.com/Rehtt/mq2/internal/broker/persistpb"
 	pb "github.com/Rehtt/mq2/internal/cluster/clusterpb"
+	"github.com/hashicorp/raft"
 	"google.golang.org/protobuf/proto"
 )
 

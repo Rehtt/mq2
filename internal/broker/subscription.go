@@ -35,10 +35,10 @@ type consumer struct {
 
 type delayHeap []*InternalMessage
 
-func (h delayHeap) Len() int            { return len(h) }
-func (h delayHeap) Less(i, j int) bool  { return h[i].DeliverAfter.Before(h[j].DeliverAfter) }
-func (h delayHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
-func (h *delayHeap) Push(x any)         { *h = append(*h, x.(*InternalMessage)) }
+func (h delayHeap) Len() int           { return len(h) }
+func (h delayHeap) Less(i, j int) bool { return h[i].DeliverAfter.Before(h[j].DeliverAfter) }
+func (h delayHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *delayHeap) Push(x any)        { *h = append(*h, x.(*InternalMessage)) }
 func (h *delayHeap) Pop() any {
 	old := *h
 	n := len(old)
@@ -51,11 +51,11 @@ func (h *delayHeap) Pop() any {
 // ─── Flow Control Constants ─────────────────────────────────────────────────
 
 const (
-	fcMinPending     = 1000  // 每个订阅至少在内存里留这么多待消费消息
-	fcRateBufferSecs = 30.0  // 目标积压量 = 当前消费速率 * 这个秒数
-	fcLoadBatch      = 500   // 每次从落盘消息里回填多少条
-	fcEMAAlpha       = 0.3   // 消费速率平滑系数
-	fcDispatchBatch  = 64    // 推模式每次批量取消息上限
+	fcMinPending     = 1000 // 每个订阅至少在内存里留这么多待消费消息
+	fcRateBufferSecs = 30.0 // 目标积压量 = 当前消费速率 * 这个秒数
+	fcLoadBatch      = 500  // 每次从落盘消息里回填多少条
+	fcEMAAlpha       = 0.3  // 消费速率平滑系数
+	fcDispatchBatch  = 64   // 推模式每次批量取消息上限
 )
 
 // ─── Subscription ───────────────────────────────────────────────────────────
@@ -82,8 +82,8 @@ type Subscription struct {
 	budget   *MemoryBudget // 全局内存额度
 
 	// 自适应唤醒：Ack 后通知回填，精确定时器驱动延迟/重投。
-	ackNotify  chan struct{}
-	wakeupCh   chan struct{} // 让 resetWakeup 跨 goroutine 通知 timerLoop
+	ackNotify chan struct{}
+	wakeupCh  chan struct{} // 让 resetWakeup 跨 goroutine 通知 timerLoop
 
 	// 用指数移动平均估算消费速度。
 	ackTotal     int64

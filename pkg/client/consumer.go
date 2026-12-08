@@ -147,8 +147,8 @@ func (c *Consumer) Pull(ctx context.Context, maxMessages int, visibilityTimeout 
 		maxMessages = 1
 	}
 	resp, err := c.rpc.Pull(ctx, &pb.PullRequest{
-		Subscription:            c.subscription,
-		MaxMessages:             int32(maxMessages),
+		Subscription:             c.subscription,
+		MaxMessages:              int32(maxMessages),
 		VisibilityTimeoutSeconds: int32(visibilityTimeout / time.Second),
 	})
 	if err != nil {
@@ -165,8 +165,8 @@ func (c *Consumer) Pull(ctx context.Context, maxMessages int, visibilityTimeout 
 // 新的超时时间从当前这一刻开始重新计算。
 func (c *Consumer) ExtendAck(ctx context.Context, newDeadline time.Duration, messageIDs ...string) error {
 	_, err := c.rpc.ModifyAckDeadline(ctx, &pb.ModifyAckDeadlineRequest{
-		Subscription:    c.subscription,
-		MessageIds:      messageIDs,
+		Subscription:       c.subscription,
+		MessageIds:         messageIDs,
 		AckDeadlineSeconds: int32(newDeadline / time.Second),
 	})
 	if err != nil {

@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	forwardedKey     = "x-mq-forwarded"
-	forwardedVal     = "true"
-	forwardTimeout   = 10 * time.Second
+	forwardedKey   = "x-mq-forwarded"
+	forwardedVal   = "true"
+	forwardTimeout = 10 * time.Second
 )
 
 // IsForwarded 检查请求是否已经被转发过。
@@ -100,8 +100,8 @@ func (f *GRPCForwarder) ForwardPull(addr string, subscription string, maxMessage
 	ctx, cancel := forwardCtx()
 	defer cancel()
 	resp, err := client.Pull(ctx, &pb.PullRequest{
-		Subscription:            subscription,
-		MaxMessages:             int32(maxMessages),
+		Subscription:             subscription,
+		MaxMessages:              int32(maxMessages),
 		VisibilityTimeoutSeconds: int32(visibilityTimeout / time.Second),
 	})
 	if err != nil {

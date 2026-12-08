@@ -44,7 +44,6 @@ type StoreConfig struct {
 	DataDir      string        // 为空时只走内存，不落盘
 }
 
-
 func NewMessageStore(cfg StoreConfig) (*MessageStore, error) {
 	if cfg.RetentionTTL <= 0 {
 		cfg.RetentionTTL = 72 * time.Hour

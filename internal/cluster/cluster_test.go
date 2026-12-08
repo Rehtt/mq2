@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/raft"
 	"github.com/Rehtt/mq2/internal/broker"
+	"github.com/hashicorp/raft"
 )
 
 // testCluster 在进程内创建 N 个节点的集群，使用 InmemTransport。

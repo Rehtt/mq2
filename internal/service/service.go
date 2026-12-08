@@ -16,8 +16,8 @@ import (
 
 type Service struct {
 	pb.UnimplementedMQServiceServer
-	broker *broker.Broker   // 单机模式
-	node   *cluster.Node    // 集群模式（二者互斥）
+	broker *broker.Broker // 单机模式
+	node   *cluster.Node  // 集群模式（二者互斥）
 }
 
 func New(b *broker.Broker) *Service {

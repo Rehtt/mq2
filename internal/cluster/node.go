@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hashicorp/raft"
 	"github.com/Rehtt/mq2/internal/broker"
+	"github.com/hashicorp/raft"
 )
 
 // shardRaftAddr 为每个 shard 计算独立的 Raft 传输地址（basePort + shardID）。

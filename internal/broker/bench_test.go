@@ -275,11 +275,11 @@ func TestStressHighThroughput(t *testing.T) {
 	broker.CreateSubscription("stress-sub", "stress", 30*time.Second)
 
 	const (
-		producers    = 10
-		consumers    = 5
-		msgsPerProd  = 5000
-		totalMsgs    = producers * msgsPerProd
-		pullBatch    = 100
+		producers   = 10
+		consumers   = 5
+		msgsPerProd = 5000
+		totalMsgs   = producers * msgsPerProd
+		pullBatch   = 100
 	)
 
 	var published atomic.Int64

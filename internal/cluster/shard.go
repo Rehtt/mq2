@@ -8,29 +8,29 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/google/uuid"
-	"github.com/hashicorp/raft"
-	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 	"github.com/Rehtt/mq2/internal/broker"
 	"github.com/Rehtt/mq2/internal/broker/persistpb"
 	pb "github.com/Rehtt/mq2/internal/cluster/clusterpb"
+	"github.com/google/uuid"
+	"github.com/hashicorp/raft"
+	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
 	"google.golang.org/protobuf/proto"
 )
 
 const (
-	raftTimeout     = 10 * time.Second
-	snapshotRetain  = 2
-	applyTimeout    = 10 * time.Second
+	raftTimeout    = 10 * time.Second
+	snapshotRetain = 2
+	applyTimeout   = 10 * time.Second
 )
 
 type Shard struct {
-	id        int
-	raft      *raft.Raft
-	fsm       *FSM
-	transport raft.Transport
-	logStore  *raftboltdb.BoltStore
+	id          int
+	raft        *raft.Raft
+	fsm         *FSM
+	transport   raft.Transport
+	logStore    *raftboltdb.BoltStore
 	stableStore *raftboltdb.BoltStore
-	snapStore raft.SnapshotStore
+	snapStore   raft.SnapshotStore
 }
 
 // ShardConfig 是创建单个 shard 所需的配置。
@@ -292,9 +292,9 @@ func (s *Shard) ModifyAckDeadline(subscription string, messageIDs []string, newD
 		deadlineNano = time.Now().Add(newDeadline).UnixNano()
 	}
 	data, err := MarshalCommand(pb.CommandType_CMD_MODIFY_ACK_DEADLINE, &pb.ModifyAckDeadlineCmd{
-		Subscription:         subscription,
-		MessageIds:           messageIDs,
-		NewDeadlineUnixNano:  deadlineNano,
+		Subscription:        subscription,
+		MessageIds:          messageIDs,
+		NewDeadlineUnixNano: deadlineNano,
 	})
 	if err != nil {
 		return err

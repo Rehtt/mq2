@@ -14,9 +14,9 @@ type Config struct {
 	Port int
 
 	// 消息存储相关配置。
-	DataDir        string // 为空时只放内存，不落盘
-	RetentionDays  int    // 0 表示默认 3 天
-	MaxStoreBytes  int64  // 0 表示不限制
+	DataDir       string // 为空时只放内存，不落盘
+	RetentionDays int    // 0 表示默认 3 天
+	MaxStoreBytes int64  // 0 表示不限制
 
 	// 队列内存控制。
 	MaxMemoryPct   int   // 按机器总内存的百分比来算，默认 50
