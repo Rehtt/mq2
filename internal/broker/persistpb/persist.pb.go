@@ -33,6 +33,7 @@ type Record struct {
 	DeliverAfterUnixNano int64                  `protobuf:"varint,8,opt,name=deliver_after_unix_nano,json=deliverAfterUnixNano,proto3" json:"deliver_after_unix_nano,omitempty"`
 	DeliverCount         int32                  `protobuf:"varint,9,opt,name=deliver_count,json=deliverCount,proto3" json:"deliver_count,omitempty"`
 	StoredAtUnixNano     int64                  `protobuf:"varint,10,opt,name=stored_at_unix_nano,json=storedAtUnixNano,proto3" json:"stored_at_unix_nano,omitempty"`
+	StoreSeq             uint64                 `protobuf:"varint,11,opt,name=store_seq,json=storeSeq,proto3" json:"store_seq,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -137,11 +138,250 @@ func (x *Record) GetStoredAtUnixNano() int64 {
 	return 0
 }
 
+func (x *Record) GetStoreSeq() uint64 {
+	if x != nil {
+		return x.StoreSeq
+	}
+	return 0
+}
+
+type TopicMeta struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	CreatedAtUnixNano int64                  `protobuf:"varint,2,opt,name=created_at_unix_nano,json=createdAtUnixNano,proto3" json:"created_at_unix_nano,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *TopicMeta) Reset() {
+	*x = TopicMeta{}
+	mi := &file_proto_internal_persist_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TopicMeta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TopicMeta) ProtoMessage() {}
+
+func (x *TopicMeta) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_internal_persist_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TopicMeta.ProtoReflect.Descriptor instead.
+func (*TopicMeta) Descriptor() ([]byte, []int) {
+	return file_proto_internal_persist_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *TopicMeta) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *TopicMeta) GetCreatedAtUnixNano() int64 {
+	if x != nil {
+		return x.CreatedAtUnixNano
+	}
+	return 0
+}
+
+type SubscriptionMeta struct {
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Topic             string                 `protobuf:"bytes,2,opt,name=topic,proto3" json:"topic,omitempty"`
+	AckDeadlineNanos  int64                  `protobuf:"varint,3,opt,name=ack_deadline_nanos,json=ackDeadlineNanos,proto3" json:"ack_deadline_nanos,omitempty"`
+	CreatedAtUnixNano int64                  `protobuf:"varint,4,opt,name=created_at_unix_nano,json=createdAtUnixNano,proto3" json:"created_at_unix_nano,omitempty"`
+	StartAfterSeq     uint64                 `protobuf:"varint,5,opt,name=start_after_seq,json=startAfterSeq,proto3" json:"start_after_seq,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *SubscriptionMeta) Reset() {
+	*x = SubscriptionMeta{}
+	mi := &file_proto_internal_persist_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SubscriptionMeta) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SubscriptionMeta) ProtoMessage() {}
+
+func (x *SubscriptionMeta) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_internal_persist_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SubscriptionMeta.ProtoReflect.Descriptor instead.
+func (*SubscriptionMeta) Descriptor() ([]byte, []int) {
+	return file_proto_internal_persist_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *SubscriptionMeta) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *SubscriptionMeta) GetTopic() string {
+	if x != nil {
+		return x.Topic
+	}
+	return ""
+}
+
+func (x *SubscriptionMeta) GetAckDeadlineNanos() int64 {
+	if x != nil {
+		return x.AckDeadlineNanos
+	}
+	return 0
+}
+
+func (x *SubscriptionMeta) GetCreatedAtUnixNano() int64 {
+	if x != nil {
+		return x.CreatedAtUnixNano
+	}
+	return 0
+}
+
+func (x *SubscriptionMeta) GetStartAfterSeq() uint64 {
+	if x != nil {
+		return x.StartAfterSeq
+	}
+	return 0
+}
+
+type MetaSnap struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Topics        []*TopicMeta           `protobuf:"bytes,1,rep,name=topics,proto3" json:"topics,omitempty"`
+	Subscriptions []*SubscriptionMeta    `protobuf:"bytes,2,rep,name=subscriptions,proto3" json:"subscriptions,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *MetaSnap) Reset() {
+	*x = MetaSnap{}
+	mi := &file_proto_internal_persist_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *MetaSnap) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*MetaSnap) ProtoMessage() {}
+
+func (x *MetaSnap) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_internal_persist_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use MetaSnap.ProtoReflect.Descriptor instead.
+func (*MetaSnap) Descriptor() ([]byte, []int) {
+	return file_proto_internal_persist_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *MetaSnap) GetTopics() []*TopicMeta {
+	if x != nil {
+		return x.Topics
+	}
+	return nil
+}
+
+func (x *MetaSnap) GetSubscriptions() []*SubscriptionMeta {
+	if x != nil {
+		return x.Subscriptions
+	}
+	return nil
+}
+
+type AckRecord struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Subscription  string                 `protobuf:"bytes,1,opt,name=subscription,proto3" json:"subscription,omitempty"`
+	MessageIds    []string               `protobuf:"bytes,2,rep,name=message_ids,json=messageIds,proto3" json:"message_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AckRecord) Reset() {
+	*x = AckRecord{}
+	mi := &file_proto_internal_persist_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AckRecord) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AckRecord) ProtoMessage() {}
+
+func (x *AckRecord) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_internal_persist_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AckRecord.ProtoReflect.Descriptor instead.
+func (*AckRecord) Descriptor() ([]byte, []int) {
+	return file_proto_internal_persist_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *AckRecord) GetSubscription() string {
+	if x != nil {
+		return x.Subscription
+	}
+	return ""
+}
+
+func (x *AckRecord) GetMessageIds() []string {
+	if x != nil {
+		return x.MessageIds
+	}
+	return nil
+}
+
 var File_proto_internal_persist_proto protoreflect.FileDescriptor
 
 const file_proto_internal_persist_proto_rawDesc = "" +
 	"\n" +
-	"\x1cproto/internal/persist.proto\x12\apersist\"\xac\x03\n" +
+	"\x1cproto/internal/persist.proto\x12\apersist\"\xc9\x03\n" +
 	"\x06Record\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05topic\x18\x02 \x01(\tR\x05topic\x12\x10\n" +
@@ -155,10 +395,27 @@ const file_proto_internal_persist_proto_rawDesc = "" +
 	"\x17deliver_after_unix_nano\x18\b \x01(\x03R\x14deliverAfterUnixNano\x12#\n" +
 	"\rdeliver_count\x18\t \x01(\x05R\fdeliverCount\x12-\n" +
 	"\x13stored_at_unix_nano\x18\n" +
-	" \x01(\x03R\x10storedAtUnixNano\x1a=\n" +
+	" \x01(\x03R\x10storedAtUnixNano\x12\x1b\n" +
+	"\tstore_seq\x18\v \x01(\x04R\bstoreSeq\x1a=\n" +
 	"\x0fAttributesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B0Z.github.com/Rehtt/mq2/internal/broker/persistpbb\x06proto3"
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"P\n" +
+	"\tTopicMeta\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12/\n" +
+	"\x14created_at_unix_nano\x18\x02 \x01(\x03R\x11createdAtUnixNano\"\xc3\x01\n" +
+	"\x10SubscriptionMeta\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
+	"\x05topic\x18\x02 \x01(\tR\x05topic\x12,\n" +
+	"\x12ack_deadline_nanos\x18\x03 \x01(\x03R\x10ackDeadlineNanos\x12/\n" +
+	"\x14created_at_unix_nano\x18\x04 \x01(\x03R\x11createdAtUnixNano\x12&\n" +
+	"\x0fstart_after_seq\x18\x05 \x01(\x04R\rstartAfterSeq\"w\n" +
+	"\bMetaSnap\x12*\n" +
+	"\x06topics\x18\x01 \x03(\v2\x12.persist.TopicMetaR\x06topics\x12?\n" +
+	"\rsubscriptions\x18\x02 \x03(\v2\x19.persist.SubscriptionMetaR\rsubscriptions\"P\n" +
+	"\tAckRecord\x12\"\n" +
+	"\fsubscription\x18\x01 \x01(\tR\fsubscription\x12\x1f\n" +
+	"\vmessage_ids\x18\x02 \x03(\tR\n" +
+	"messageIdsB0Z.github.com/Rehtt/mq2/internal/broker/persistpbb\x06proto3"
 
 var (
 	file_proto_internal_persist_proto_rawDescOnce sync.Once
@@ -172,18 +429,24 @@ func file_proto_internal_persist_proto_rawDescGZIP() []byte {
 	return file_proto_internal_persist_proto_rawDescData
 }
 
-var file_proto_internal_persist_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_proto_internal_persist_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_proto_internal_persist_proto_goTypes = []any{
-	(*Record)(nil), // 0: persist.Record
-	nil,            // 1: persist.Record.AttributesEntry
+	(*Record)(nil),           // 0: persist.Record
+	(*TopicMeta)(nil),        // 1: persist.TopicMeta
+	(*SubscriptionMeta)(nil), // 2: persist.SubscriptionMeta
+	(*MetaSnap)(nil),         // 3: persist.MetaSnap
+	(*AckRecord)(nil),        // 4: persist.AckRecord
+	nil,                      // 5: persist.Record.AttributesEntry
 }
 var file_proto_internal_persist_proto_depIdxs = []int32{
-	1, // 0: persist.Record.attributes:type_name -> persist.Record.AttributesEntry
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	5, // 0: persist.Record.attributes:type_name -> persist.Record.AttributesEntry
+	1, // 1: persist.MetaSnap.topics:type_name -> persist.TopicMeta
+	2, // 2: persist.MetaSnap.subscriptions:type_name -> persist.SubscriptionMeta
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_proto_internal_persist_proto_init() }
@@ -197,7 +460,7 @@ func file_proto_internal_persist_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_internal_persist_proto_rawDesc), len(file_proto_internal_persist_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

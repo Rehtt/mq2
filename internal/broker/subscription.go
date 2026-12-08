@@ -82,10 +82,12 @@ const (
 // ─── Subscription ───────────────────────────────────────────────────────────
 
 type Subscription struct {
-	Name        string
-	TopicName   string
-	AckDeadline time.Duration
-	CreatedAt   time.Time
+	Name          string
+	TopicName     string
+	AckDeadline   time.Duration
+	CreatedAt     time.Time
+	startAfterSeq uint64
+	ackLog        func(sub string, ids []string) error
 
 	mu        sync.Mutex
 	pending   []*InternalMessage
@@ -348,20 +350,39 @@ func (s *Subscription) RemoveConsumer(id string) {
 
 // ─── ACK ────────────────────────────────────────────────────────────────────
 
-func (s *Subscription) Ack(messageIDs []string) {
+func (s *Subscription) Ack(messageIDs []string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var confirmed []string
+	seen := make(map[string]struct{})
 	for _, id := range messageIDs {
-		if entry, ok := s.unacked[id]; ok {
-			s.budgetRelease(entry.msg)
-			delete(s.unacked, id)
+		if _, ok := s.unacked[id]; !ok {
+			continue
+		}
+		if _, duplicate := seen[id]; duplicate {
+			continue
+		}
+		seen[id] = struct{}{}
+		confirmed = append(confirmed, id)
+	}
+	if len(confirmed) == 0 {
+		return nil
+	}
+	if s.ackLog != nil {
+		if err := s.ackLog(s.Name, confirmed); err != nil {
+			return err
 		}
 	}
-	s.ackTotal += int64(len(messageIDs))
+	for _, id := range confirmed {
+		s.budgetRelease(s.unacked[id].msg)
+		delete(s.unacked, id)
+	}
+	s.ackTotal += int64(len(confirmed))
 	select {
 	case s.ackNotify <- struct{}{}:
 	default:
 	}
+	return nil
 }
 
 // ─── Push dispatch ──────────────────────────────────────────────────────────

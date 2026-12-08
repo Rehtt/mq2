@@ -21,6 +21,7 @@ type MessageStore struct {
 	mu           sync.RWMutex
 	index        map[string]*storedEntry
 	ordered      []*storedEntry // 按写入顺序保存，清理旧消息时会用到
+	seq          uint64
 	retentionTTL time.Duration
 	maxBytes     int64
 	currentBytes int64
@@ -34,6 +35,7 @@ type MessageStore struct {
 }
 
 type storedEntry struct {
+	seq      uint64
 	msg      *InternalMessage
 	storedAt time.Time
 	size     int64
@@ -93,7 +95,9 @@ func (s *MessageStore) Store(msg *InternalMessage) {
 	defer s.mu.Unlock()
 
 	cp := *msg
+	s.seq++
 	entry := &storedEntry{
+		seq:      s.seq,
 		msg:      &cp,
 		storedAt: time.Now(),
 		size:     estimateSize(msg),
@@ -123,6 +127,34 @@ func (s *MessageStore) Get(id string) *InternalMessage {
 	return nil
 }
 
+func (s *MessageStore) LastSeq() uint64 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.seq
+}
+
+func (s *MessageStore) EnsureSeqAtLeast(n uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seq = max(s.seq, n)
+}
+
+func (s *MessageStore) ForEach(fn func(msg *InternalMessage, seq uint64)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, entry := range s.ordered {
+		cp := *entry.msg
+		fn(&cp, entry.seq)
+	}
+}
+
+func (s *MessageStore) Has(id string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.index[id]
+	return ok
+}
+
 // Stats 返回当前存储里的消息数和估算大小。
 func (s *MessageStore) Stats() (count int, totalBytes int64) {
 	s.mu.RLock()
@@ -134,6 +166,7 @@ func (s *MessageStore) Stats() (count int, totalBytes int64) {
 
 func toRecord(e *storedEntry) *persistpb.Record {
 	rec := &persistpb.Record{
+		StoreSeq:            e.seq,
 		Id:                  e.msg.ID,
 		Topic:               e.msg.Topic,
 		Key:                 e.msg.Key,
@@ -165,13 +198,14 @@ func fromRecord(r *persistpb.Record) *storedEntry {
 		msg.DeliverAfter = time.Unix(0, r.DeliverAfterUnixNano)
 	}
 	return &storedEntry{
+		seq:      r.StoreSeq,
 		msg:      msg,
 		storedAt: time.Unix(0, r.StoredAtUnixNano),
 		size:     estimateSize(msg),
 	}
 }
 
-func encodeFrame(rec *persistpb.Record) ([]byte, error) {
+func encodeFrame(rec proto.Message) ([]byte, error) {
 	frame, err := (proto.MarshalOptions{}).MarshalAppend(make([]byte, 4), rec)
 	if err != nil {
 		return nil, err
@@ -180,7 +214,7 @@ func encodeFrame(rec *persistpb.Record) ([]byte, error) {
 	return frame, nil
 }
 
-func writeFrame(w io.Writer, rec *persistpb.Record) error {
+func writeFrame(w io.Writer, rec proto.Message) error {
 	frame, err := encodeFrame(rec)
 	if err != nil {
 		return err
@@ -236,6 +270,10 @@ func (s *MessageStore) loadFromDisk() error {
 			skipped++
 			continue
 		}
+		if rec.StoreSeq == 0 {
+			rec.StoreSeq = s.seq + 1
+		}
+		s.seq = max(s.seq, rec.StoreSeq)
 		storedAt := time.Unix(0, rec.StoredAtUnixNano)
 		if now.Sub(storedAt) >= s.retentionTTL {
 			skipped++

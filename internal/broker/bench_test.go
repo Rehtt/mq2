@@ -230,7 +230,9 @@ func BenchmarkDispatchBatch(b *testing.B) {
 		go func(ch <-chan *InternalMessage) {
 			defer wg.Done()
 			for msg := range ch {
-				sub.Ack([]string{msg.ID})
+				if err := sub.Ack([]string{msg.ID}); err != nil {
+					b.Errorf("确认消息失败: %v", err)
+				}
 				consumed.Add(1)
 			}
 		}(consumers[i].ch)
@@ -518,7 +520,9 @@ func TestStressPushMode(t *testing.T) {
 		go func(ci consumerInfo) {
 			defer conWg.Done()
 			for msg := range ci.ch {
-				sub.Ack([]string{msg.ID})
+				if err := sub.Ack([]string{msg.ID}); err != nil {
+					t.Errorf("确认消息失败: %v", err)
+				}
 				consumed.Add(1)
 			}
 		}(consumers[i])

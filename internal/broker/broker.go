@@ -15,6 +15,7 @@ type Broker struct {
 	subscriptions map[string]*Subscription
 	store         *MessageStore
 	budget        *MemoryBudget
+	persist       *persister
 
 	// 集群模式下由外部控制 dispatch 启停，单机模式始终为 true。
 	enableDispatch bool
@@ -23,6 +24,15 @@ type Broker struct {
 // New 创建 broker。
 // memoryLimit 表示所有订阅在内存里最多能放多少字节，0 表示不限制。
 func New(storeCfg StoreConfig, memoryLimit int64) (*Broker, error) {
+	return newBroker(storeCfg, memoryLimit, true)
+}
+
+// NewForCluster 创建集群模式下的 broker，不自动启动 dispatch goroutine。
+func NewForCluster(storeCfg StoreConfig, memoryLimit int64) (*Broker, error) {
+	return newBroker(storeCfg, memoryLimit, false)
+}
+
+func newBroker(storeCfg StoreConfig, memoryLimit int64, standalone bool) (*Broker, error) {
 	store, err := NewMessageStore(storeCfg)
 	if err != nil {
 		return nil, fmt.Errorf("初始化消息存储失败: %w", err)
@@ -31,22 +41,24 @@ func New(storeCfg StoreConfig, memoryLimit int64) (*Broker, error) {
 	if memoryLimit > 0 {
 		budget = NewMemoryBudget(memoryLimit)
 	}
-	return &Broker{
-		topics:         make(map[string]*Topic),
-		subscriptions:  make(map[string]*Subscription),
-		store:          store,
-		budget:         budget,
-		enableDispatch: true,
-	}, nil
-}
-
-// NewForCluster 创建集群模式下的 broker，不自动启动 dispatch goroutine。
-func NewForCluster(storeCfg StoreConfig, memoryLimit int64) (*Broker, error) {
-	b, err := New(storeCfg, memoryLimit)
-	if err != nil {
-		return nil, err
+	b := &Broker{
+		topics:        make(map[string]*Topic),
+		subscriptions: make(map[string]*Subscription),
+		store:         store,
+		budget:        budget,
 	}
-	b.enableDispatch = false
+	if standalone && storeCfg.DataDir != "" {
+		p := &persister{dir: storeCfg.DataDir}
+		if err := p.restore(b); err != nil {
+			b.Close()
+			return nil, fmt.Errorf("恢复单机订阅失败: %w", err)
+		}
+		b.persist = p
+		for _, sub := range b.subscriptions {
+			sub.StartDispatching()
+		}
+	}
+	b.enableDispatch = standalone
 	return b, nil
 }
 
@@ -64,6 +76,13 @@ func (b *Broker) CreateTopicAt(name string, createdAt time.Time) (*Topic, error)
 		return nil, fmt.Errorf("%w: %q", ErrTopicExists, name)
 	}
 	t := NewTopicWithTime(name, createdAt)
+	if b.persist != nil {
+		snap := b.metaSnapshot(nil, nil)
+		snap.Topics = append(snap.Topics, topicMeta(t))
+		if err := b.persist.saveMeta(snap); err != nil {
+			return nil, err
+		}
+	}
 	b.topics[name] = t
 	return t, nil
 }
@@ -74,6 +93,11 @@ func (b *Broker) DeleteTopic(name string) error {
 	t, exists := b.topics[name]
 	if !exists {
 		return fmt.Errorf("%w: %q", ErrTopicNotFound, name)
+	}
+	if b.persist != nil {
+		if err := b.persist.saveMeta(b.metaSnapshot(t, nil)); err != nil {
+			return err
+		}
 	}
 	for _, subName := range t.SubscriptionNames() {
 		delete(b.subscriptions, subName)
@@ -117,11 +141,22 @@ func (b *Broker) CreateSubscriptionAt(name, topicName string, ackDeadline time.D
 	if !exists {
 		return nil, fmt.Errorf("%w: %q", ErrTopicNotFound, topicName)
 	}
-	sub := NewSubscriptionAt(name, topicName, ackDeadline, createdAt, b.store, b.budget)
-	if err := t.AddSubscription(sub); err != nil {
-		sub.Close()
-		return nil, err
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, exists := t.subscriptions[name]; exists {
+		return nil, fmt.Errorf("topic %q 下面已经有 subscription %q 了", t.Name, name)
 	}
+	sub := NewSubscriptionAt(name, topicName, ackDeadline, createdAt, b.store, b.budget)
+	if b.persist != nil {
+		sub.startAfterSeq = b.store.LastSeq()
+		sub.ackLog = b.persist.appendAcks
+		snap := b.metaSnapshot(nil, nil)
+		snap.Subscriptions = append(snap.Subscriptions, subscriptionMeta(sub))
+		if err := b.persist.saveMeta(snap); err != nil {
+			return nil, err
+		}
+	}
+	t.subscriptions[name] = sub
 	b.subscriptions[name] = sub
 	if b.enableDispatch {
 		sub.StartDispatching()
@@ -135,6 +170,11 @@ func (b *Broker) DeleteSubscription(name string) error {
 	sub, exists := b.subscriptions[name]
 	if !exists {
 		return fmt.Errorf("%w: %q", ErrSubscriptionNotFound, name)
+	}
+	if b.persist != nil {
+		if err := b.persist.saveMeta(b.metaSnapshot(nil, sub)); err != nil {
+			return err
+		}
 	}
 	t, ok := b.topics[sub.TopicName]
 	if ok {
@@ -165,8 +205,8 @@ type RawMessage struct {
 
 func (b *Broker) Publish(topicName string, messages []RawMessage) ([]string, error) {
 	b.mu.RLock()
+	defer b.mu.RUnlock()
 	t, exists := b.topics[topicName]
-	b.mu.RUnlock()
 	if !exists {
 		return nil, fmt.Errorf("%w: %q", ErrTopicNotFound, topicName)
 	}
@@ -235,8 +275,7 @@ func (b *Broker) Acknowledge(subscriptionName string, messageIDs []string) error
 	if !ok {
 		return fmt.Errorf("%w: %q", ErrSubscriptionNotFound, subscriptionName)
 	}
-	sub.Ack(messageIDs)
-	return nil
+	return sub.Ack(messageIDs)
 }
 
 // ─── Cluster-mode operations ────────────────────────────────────────────────
@@ -356,6 +395,9 @@ func (b *Broker) Close() {
 		t.Close()
 	}
 	b.store.Close()
+	if b.persist != nil {
+		b.persist.close()
+	}
 	b.topics = nil
 	b.subscriptions = nil
 }

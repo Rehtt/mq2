@@ -15,4 +15,28 @@ message Record {
   int64 deliver_after_unix_nano = 8;
   int32 deliver_count = 9;
   int64 stored_at_unix_nano = 10;
+  uint64 store_seq = 11;
+}
+
+message TopicMeta {
+  string name = 1;
+  int64 created_at_unix_nano = 2;
+}
+
+message SubscriptionMeta {
+  string name = 1;
+  string topic = 2;
+  int64 ack_deadline_nanos = 3;
+  int64 created_at_unix_nano = 4;
+  uint64 start_after_seq = 5;
+}
+
+message MetaSnap {
+  repeated TopicMeta topics = 1;
+  repeated SubscriptionMeta subscriptions = 2;
+}
+
+message AckRecord {
+  string subscription = 1;
+  repeated string message_ids = 2;
 }
