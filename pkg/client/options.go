@@ -5,6 +5,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 )
 
 // ─── Client Options ─────────────────────────────────────────────────────────
@@ -19,6 +20,12 @@ func defaultClientOptions() *clientOptions {
 	return &clientOptions{
 		dialOpts: []grpc.DialOption{
 			grpc.WithTransportCredentials(insecure.NewCredentials()),
+			// 周期性发送 HTTP/2 PING，及时发现半开连接，使订阅流能触发重连。
+			grpc.WithKeepaliveParams(keepalive.ClientParameters{
+				Time:                30 * time.Second,
+				Timeout:             10 * time.Second,
+				PermitWithoutStream: true,
+			}),
 		},
 	}
 }

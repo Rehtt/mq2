@@ -16,6 +16,7 @@ import (
 	"github.com/Rehtt/mq2/internal/service"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 )
 
@@ -32,7 +33,17 @@ func main() {
 	}
 	defer cleanup()
 
-	grpcServer := grpc.NewServer()
+	// 服务端主动探活客户端，并允许客户端以不低于 10s 的间隔发送 keepalive PING。
+	grpcServer := grpc.NewServer(
+		grpc.KeepaliveParams(keepalive.ServerParameters{
+			Time:    30 * time.Second,
+			Timeout: 10 * time.Second,
+		}),
+		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{
+			MinTime:             10 * time.Second,
+			PermitWithoutStream: true,
+		}),
+	)
 	pb.RegisterMQServiceServer(grpcServer, svc)
 	reflection.Register(grpcServer)
 
