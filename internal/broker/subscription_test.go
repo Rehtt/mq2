@@ -2,7 +2,6 @@ package broker
 
 import (
 	"context"
-	"fmt"
 	"runtime"
 	"sync"
 	"testing"
@@ -148,30 +147,21 @@ func TestDispatchSlowConsumerNoSpin(t *testing.T) {
 }
 
 func TestStartStopDispatchingNoLeak(t *testing.T) {
-	broker, err := NewForCluster(StoreConfig{}, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(broker.Close)
-	if _, err := broker.CreateTopic("topic"); err != nil {
-		t.Fatal(err)
-	}
-	for index := range 6 {
-		if _, err := broker.CreateSubscription(fmt.Sprintf("sub-%d", index), "topic", 0); err != nil {
-			t.Fatal(err)
-		}
-	}
+	sub := NewSubscriptionAt("sub", "topic", time.Minute, time.Now(), nil, nil)
+	t.Cleanup(sub.Close)
 	baseline := runtime.NumGoroutine()
-	broker.EnableConsumption()
+	sub.StartDispatching()
 	running := runtime.NumGoroutine()
-	broker.EnableConsumption()
+	for range 6 {
+		sub.StartDispatching()
+	}
 	if current := runtime.NumGoroutine(); current > running+5 {
 		t.Errorf("重复启用后 goroutine 从 %d 增至 %d", running, current)
 	}
-	broker.DisableConsumption()
+	sub.StopDispatching()
 	for range 50 {
-		broker.EnableConsumption()
-		broker.DisableConsumption()
+		sub.StartDispatching()
+		sub.StopDispatching()
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for runtime.NumGoroutine() > baseline+5 && time.Now().Before(deadline) {

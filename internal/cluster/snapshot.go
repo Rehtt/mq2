@@ -21,19 +21,22 @@ const (
 	frameSubSnap     byte = 0x02
 	frameMessage     byte = 0x03
 	frameSubState    byte = 0x04
+	frameFSMState    byte = 0x05
 	frameEnd         byte = 0xFF
 	maxSubStateItems      = 10_000
 )
 
 type fsmSnapshot struct {
+	lastTick      int64
 	topics        []broker.TopicSnapshot
 	subscriptions []broker.SubscriptionSnapshot
 	messages      []*broker.InternalMessage
 	subStates     map[string][]broker.SubStateEntry
 }
 
-func newFSMSnapshot(b *broker.Broker) *fsmSnapshot {
+func newFSMSnapshot(b *broker.Broker, lastTick int64) *fsmSnapshot {
 	return &fsmSnapshot{
+		lastTick:      lastTick,
 		topics:        b.SnapshotTopics(),
 		subscriptions: b.SnapshotSubscriptions(),
 		messages:      b.SnapshotMessages(),
@@ -42,6 +45,10 @@ func newFSMSnapshot(b *broker.Broker) *fsmSnapshot {
 }
 
 func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) error {
+	if err := writeSnapshotFrame(sink, frameFSMState, &pb.FSMStateSnap{LastTickUnixNano: s.lastTick}); err != nil {
+		_ = sink.Cancel()
+		return fmt.Errorf("写入 FSM 状态帧失败: %w", err)
+	}
 	for _, t := range s.topics {
 		snap := &pb.TopicSnap{
 			Name:              t.Name,
@@ -142,31 +149,39 @@ func readSnapshotFrame(r io.Reader) (byte, []byte, error) {
 }
 
 // restoreFromSnapshot 从快照流恢复 Broker 状态。
-func restoreFromSnapshot(r io.Reader, b *broker.Broker) error {
+func restoreFromSnapshot(r io.Reader, b *broker.Broker) (int64, error) {
+	var lastTick int64
 	states := make(map[string][]broker.SubStateEntry)
 	for {
 		frameType, data, err := readSnapshotFrame(r)
 		if err != nil {
-			return fmt.Errorf("读取快照帧失败: %w", err)
+			return 0, fmt.Errorf("读取快照帧失败: %w", err)
 		}
 		if frameType == frameEnd {
 			break
 		}
 
 		switch frameType {
+		case frameFSMState:
+			var snap pb.FSMStateSnap
+			if err := proto.Unmarshal(data, &snap); err != nil {
+				return 0, err
+			}
+			lastTick = snap.LastTickUnixNano
+
 		case frameTopicSnap:
 			var snap pb.TopicSnap
 			if err := proto.Unmarshal(data, &snap); err != nil {
-				return err
+				return 0, err
 			}
 			if _, err := b.CreateTopicAt(snap.Name, time.Unix(0, snap.CreatedAtUnixNano)); err != nil {
-				return err
+				return 0, err
 			}
 
 		case frameSubSnap:
 			var snap pb.SubscriptionSnap
 			if err := proto.Unmarshal(data, &snap); err != nil {
-				return err
+				return 0, err
 			}
 			if _, err := b.CreateSubscriptionAt(
 				snap.Name,
@@ -174,20 +189,20 @@ func restoreFromSnapshot(r io.Reader, b *broker.Broker) error {
 				time.Duration(snap.AckDeadlineSeconds)*time.Second,
 				time.Unix(0, snap.CreatedAtUnixNano),
 			); err != nil {
-				return err
+				return 0, err
 			}
 
 		case frameMessage:
 			var rec persistpb.Record
 			if err := proto.Unmarshal(data, &rec); err != nil {
-				return err
+				return 0, err
 			}
 			b.RestoreMessage(recordToInternal(&rec))
 
 		case frameSubState:
 			var snap pb.SubStateSnap
 			if err := proto.Unmarshal(data, &snap); err != nil {
-				return err
+				return 0, err
 			}
 			entries := states[snap.Subscription]
 			for _, item := range snap.Items {
@@ -203,11 +218,11 @@ func restoreFromSnapshot(r io.Reader, b *broker.Broker) error {
 	for name, entries := range states {
 		sub, ok := b.GetSubscription(name)
 		if !ok {
-			return fmt.Errorf("恢复订阅状态 %q 失败: %w", name, broker.ErrSubscriptionNotFound)
+			return 0, fmt.Errorf("恢复订阅状态 %q 失败: %w", name, broker.ErrSubscriptionNotFound)
 		}
 		if err := sub.ImportState(entries); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return nil
+	return lastTick, nil
 }

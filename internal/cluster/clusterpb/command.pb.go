@@ -34,6 +34,7 @@ const (
 	CommandType_CMD_ACKNOWLEDGE         CommandType = 6
 	CommandType_CMD_PULL                CommandType = 7
 	CommandType_CMD_MODIFY_ACK_DEADLINE CommandType = 8
+	CommandType_CMD_TICK                CommandType = 9
 )
 
 // Enum value maps for CommandType.
@@ -48,6 +49,7 @@ var (
 		6: "CMD_ACKNOWLEDGE",
 		7: "CMD_PULL",
 		8: "CMD_MODIFY_ACK_DEADLINE",
+		9: "CMD_TICK",
 	}
 	CommandType_value = map[string]int32{
 		"CMD_UNKNOWN":             0,
@@ -59,6 +61,7 @@ var (
 		"CMD_ACKNOWLEDGE":         6,
 		"CMD_PULL":                7,
 		"CMD_MODIFY_ACK_DEADLINE": 8,
+		"CMD_TICK":                9,
 	}
 )
 
@@ -628,6 +631,94 @@ func (x *ModifyAckDeadlineCmd) GetNewDeadlineUnixNano() int64 {
 	return 0
 }
 
+type TickCmd struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NowUnixNano   int64                  `protobuf:"varint,1,opt,name=now_unix_nano,json=nowUnixNano,proto3" json:"now_unix_nano,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TickCmd) Reset() {
+	*x = TickCmd{}
+	mi := &file_proto_internal_command_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TickCmd) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TickCmd) ProtoMessage() {}
+
+func (x *TickCmd) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_internal_command_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TickCmd.ProtoReflect.Descriptor instead.
+func (*TickCmd) Descriptor() ([]byte, []int) {
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *TickCmd) GetNowUnixNano() int64 {
+	if x != nil {
+		return x.NowUnixNano
+	}
+	return 0
+}
+
+type FSMStateSnap struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	LastTickUnixNano int64                  `protobuf:"varint,1,opt,name=last_tick_unix_nano,json=lastTickUnixNano,proto3" json:"last_tick_unix_nano,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *FSMStateSnap) Reset() {
+	*x = FSMStateSnap{}
+	mi := &file_proto_internal_command_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *FSMStateSnap) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*FSMStateSnap) ProtoMessage() {}
+
+func (x *FSMStateSnap) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_internal_command_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use FSMStateSnap.ProtoReflect.Descriptor instead.
+func (*FSMStateSnap) Descriptor() ([]byte, []int) {
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *FSMStateSnap) GetLastTickUnixNano() int64 {
+	if x != nil {
+		return x.LastTickUnixNano
+	}
+	return 0
+}
+
 type TopicSnap struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
@@ -638,7 +729,7 @@ type TopicSnap struct {
 
 func (x *TopicSnap) Reset() {
 	*x = TopicSnap{}
-	mi := &file_proto_internal_command_proto_msgTypes[9]
+	mi := &file_proto_internal_command_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -650,7 +741,7 @@ func (x *TopicSnap) String() string {
 func (*TopicSnap) ProtoMessage() {}
 
 func (x *TopicSnap) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_internal_command_proto_msgTypes[9]
+	mi := &file_proto_internal_command_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -663,7 +754,7 @@ func (x *TopicSnap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TopicSnap.ProtoReflect.Descriptor instead.
 func (*TopicSnap) Descriptor() ([]byte, []int) {
-	return file_proto_internal_command_proto_rawDescGZIP(), []int{9}
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *TopicSnap) GetName() string {
@@ -692,7 +783,7 @@ type SubscriptionSnap struct {
 
 func (x *SubscriptionSnap) Reset() {
 	*x = SubscriptionSnap{}
-	mi := &file_proto_internal_command_proto_msgTypes[10]
+	mi := &file_proto_internal_command_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -704,7 +795,7 @@ func (x *SubscriptionSnap) String() string {
 func (*SubscriptionSnap) ProtoMessage() {}
 
 func (x *SubscriptionSnap) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_internal_command_proto_msgTypes[10]
+	mi := &file_proto_internal_command_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -717,7 +808,7 @@ func (x *SubscriptionSnap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionSnap.ProtoReflect.Descriptor instead.
 func (*SubscriptionSnap) Descriptor() ([]byte, []int) {
-	return file_proto_internal_command_proto_rawDescGZIP(), []int{10}
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *SubscriptionSnap) GetName() string {
@@ -760,7 +851,7 @@ type SubStateItem struct {
 
 func (x *SubStateItem) Reset() {
 	*x = SubStateItem{}
-	mi := &file_proto_internal_command_proto_msgTypes[11]
+	mi := &file_proto_internal_command_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -772,7 +863,7 @@ func (x *SubStateItem) String() string {
 func (*SubStateItem) ProtoMessage() {}
 
 func (x *SubStateItem) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_internal_command_proto_msgTypes[11]
+	mi := &file_proto_internal_command_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -785,7 +876,7 @@ func (x *SubStateItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubStateItem.ProtoReflect.Descriptor instead.
 func (*SubStateItem) Descriptor() ([]byte, []int) {
-	return file_proto_internal_command_proto_rawDescGZIP(), []int{11}
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SubStateItem) GetMessageId() string {
@@ -826,7 +917,7 @@ type SubStateSnap struct {
 
 func (x *SubStateSnap) Reset() {
 	*x = SubStateSnap{}
-	mi := &file_proto_internal_command_proto_msgTypes[12]
+	mi := &file_proto_internal_command_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -838,7 +929,7 @@ func (x *SubStateSnap) String() string {
 func (*SubStateSnap) ProtoMessage() {}
 
 func (x *SubStateSnap) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_internal_command_proto_msgTypes[12]
+	mi := &file_proto_internal_command_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -851,7 +942,7 @@ func (x *SubStateSnap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubStateSnap.ProtoReflect.Descriptor instead.
 func (*SubStateSnap) Descriptor() ([]byte, []int) {
-	return file_proto_internal_command_proto_rawDescGZIP(), []int{12}
+	return file_proto_internal_command_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *SubStateSnap) GetSubscription() string {
@@ -904,7 +995,11 @@ const file_proto_internal_command_proto_rawDesc = "" +
 	"\fsubscription\x18\x01 \x01(\tR\fsubscription\x12\x1f\n" +
 	"\vmessage_ids\x18\x02 \x03(\tR\n" +
 	"messageIds\x123\n" +
-	"\x16new_deadline_unix_nano\x18\x03 \x01(\x03R\x13newDeadlineUnixNano\"P\n" +
+	"\x16new_deadline_unix_nano\x18\x03 \x01(\x03R\x13newDeadlineUnixNano\"-\n" +
+	"\aTickCmd\x12\"\n" +
+	"\rnow_unix_nano\x18\x01 \x01(\x03R\vnowUnixNano\"=\n" +
+	"\fFSMStateSnap\x12-\n" +
+	"\x13last_tick_unix_nano\x18\x01 \x01(\x03R\x10lastTickUnixNano\"P\n" +
 	"\tTopicSnap\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12/\n" +
 	"\x14created_at_unix_nano\x18\x02 \x01(\x03R\x11createdAtUnixNano\"\x9f\x01\n" +
@@ -921,7 +1016,7 @@ const file_proto_internal_command_proto_rawDesc = "" +
 	"\x12deadline_unix_nano\x18\x04 \x01(\x03R\x10deadlineUnixNano\"a\n" +
 	"\fSubStateSnap\x12\"\n" +
 	"\fsubscription\x18\x01 \x01(\tR\fsubscription\x12-\n" +
-	"\x05items\x18\x02 \x03(\v2\x17.clusterpb.SubStateItemR\x05items*\xd5\x01\n" +
+	"\x05items\x18\x02 \x03(\v2\x17.clusterpb.SubStateItemR\x05items*\xe3\x01\n" +
 	"\vCommandType\x12\x0f\n" +
 	"\vCMD_UNKNOWN\x10\x00\x12\x14\n" +
 	"\x10CMD_CREATE_TOPIC\x10\x01\x12\x14\n" +
@@ -931,7 +1026,8 @@ const file_proto_internal_command_proto_rawDesc = "" +
 	"\vCMD_PUBLISH\x10\x05\x12\x13\n" +
 	"\x0fCMD_ACKNOWLEDGE\x10\x06\x12\f\n" +
 	"\bCMD_PULL\x10\a\x12\x1b\n" +
-	"\x17CMD_MODIFY_ACK_DEADLINE\x10\b*\x82\x01\n" +
+	"\x17CMD_MODIFY_ACK_DEADLINE\x10\b\x12\f\n" +
+	"\bCMD_TICK\x10\t*\x82\x01\n" +
 	"\fSubStateKind\x12\x15\n" +
 	"\x11SUB_STATE_UNKNOWN\x10\x00\x12\x15\n" +
 	"\x11SUB_STATE_PENDING\x10\x01\x12\x16\n" +
@@ -952,7 +1048,7 @@ func file_proto_internal_command_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_internal_command_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_proto_internal_command_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
+var file_proto_internal_command_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_proto_internal_command_proto_goTypes = []any{
 	(CommandType)(0),              // 0: clusterpb.CommandType
 	(SubStateKind)(0),             // 1: clusterpb.SubStateKind
@@ -965,17 +1061,19 @@ var file_proto_internal_command_proto_goTypes = []any{
 	(*AcknowledgeCmd)(nil),        // 8: clusterpb.AcknowledgeCmd
 	(*PullCmd)(nil),               // 9: clusterpb.PullCmd
 	(*ModifyAckDeadlineCmd)(nil),  // 10: clusterpb.ModifyAckDeadlineCmd
-	(*TopicSnap)(nil),             // 11: clusterpb.TopicSnap
-	(*SubscriptionSnap)(nil),      // 12: clusterpb.SubscriptionSnap
-	(*SubStateItem)(nil),          // 13: clusterpb.SubStateItem
-	(*SubStateSnap)(nil),          // 14: clusterpb.SubStateSnap
-	(*persistpb.Record)(nil),      // 15: persist.Record
+	(*TickCmd)(nil),               // 11: clusterpb.TickCmd
+	(*FSMStateSnap)(nil),          // 12: clusterpb.FSMStateSnap
+	(*TopicSnap)(nil),             // 13: clusterpb.TopicSnap
+	(*SubscriptionSnap)(nil),      // 14: clusterpb.SubscriptionSnap
+	(*SubStateItem)(nil),          // 15: clusterpb.SubStateItem
+	(*SubStateSnap)(nil),          // 16: clusterpb.SubStateSnap
+	(*persistpb.Record)(nil),      // 17: persist.Record
 }
 var file_proto_internal_command_proto_depIdxs = []int32{
 	0,  // 0: clusterpb.RaftCommand.type:type_name -> clusterpb.CommandType
-	15, // 1: clusterpb.PublishCmd.messages:type_name -> persist.Record
+	17, // 1: clusterpb.PublishCmd.messages:type_name -> persist.Record
 	1,  // 2: clusterpb.SubStateItem.kind:type_name -> clusterpb.SubStateKind
-	13, // 3: clusterpb.SubStateSnap.items:type_name -> clusterpb.SubStateItem
+	15, // 3: clusterpb.SubStateSnap.items:type_name -> clusterpb.SubStateItem
 	4,  // [4:4] is the sub-list for method output_type
 	4,  // [4:4] is the sub-list for method input_type
 	4,  // [4:4] is the sub-list for extension type_name
@@ -994,7 +1092,7 @@ func file_proto_internal_command_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_internal_command_proto_rawDesc), len(file_proto_internal_command_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   13,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

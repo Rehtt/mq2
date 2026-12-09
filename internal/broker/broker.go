@@ -2,6 +2,8 @@ package broker
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,8 +19,7 @@ type Broker struct {
 	budget        *MemoryBudget
 	persist       *persister
 
-	// 集群模式下由外部控制 dispatch 启停，单机模式始终为 true。
-	enableDispatch bool
+	standalone bool
 }
 
 // New 创建 broker。
@@ -33,7 +34,7 @@ func NewForCluster(storeCfg StoreConfig, memoryLimit int64) (*Broker, error) {
 }
 
 func newBroker(storeCfg StoreConfig, memoryLimit int64, standalone bool) (*Broker, error) {
-	store, err := NewMessageStore(storeCfg)
+	store, err := newMessageStore(storeCfg, standalone)
 	if err != nil {
 		return nil, fmt.Errorf("初始化消息存储失败: %w", err)
 	}
@@ -58,7 +59,7 @@ func newBroker(storeCfg StoreConfig, memoryLimit int64, standalone bool) (*Broke
 			sub.StartDispatching()
 		}
 	}
-	b.enableDispatch = standalone
+	b.standalone = standalone
 	return b, nil
 }
 
@@ -130,7 +131,7 @@ func (b *Broker) CreateSubscription(name, topicName string, ackDeadline time.Dur
 	return b.CreateSubscriptionAt(name, topicName, ackDeadline, time.Now())
 }
 
-// CreateSubscriptionAt 使用预分配时间创建订阅，dispatch 行为取决于 enableDispatch。
+// CreateSubscriptionAt 使用预分配时间创建订阅，只有单机模式启动后台调度。
 func (b *Broker) CreateSubscriptionAt(name, topicName string, ackDeadline time.Duration, createdAt time.Time) (*Subscription, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -158,7 +159,7 @@ func (b *Broker) CreateSubscriptionAt(name, topicName string, ackDeadline time.D
 	}
 	t.subscriptions[name] = sub
 	b.subscriptions[name] = sub
-	if b.enableDispatch {
+	if b.standalone {
 		sub.StartDispatching()
 	}
 	return sub, nil
@@ -289,37 +290,58 @@ func (b *Broker) ApplyPublish(topicName string, msgs []*InternalMessage) error {
 		return fmt.Errorf("%w: %q", ErrTopicNotFound, topicName)
 	}
 	for _, msg := range msgs {
-		b.store.Store(msg)
-		t.Publish(msg)
+		b.store.StoreAt(msg, msg.PublishTime)
+		t.PublishAt(msg, msg.PublishTime)
 	}
 	return nil
 }
 
 // RestoreMessage 只恢复存储里的正文，不要求 topic 存在，也不向订阅投递。
 func (b *Broker) RestoreMessage(msg *InternalMessage) {
-	b.store.Store(msg)
+	b.store.StoreAt(msg, msg.PublishTime)
 }
 
-// EnableConsumption 启动所有订阅的 Dispatch + timerLoop goroutine。
-// 在 Raft 节点成为 shard leader 时调用。
-func (b *Broker) EnableConsumption() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.enableDispatch = true
-	for _, sub := range b.subscriptions {
-		sub.StartDispatching()
+// ApplyTick 只按日志时间推进集群状态，不调用依赖本机时钟的 updateRate。
+func (b *Broker) ApplyTick(now time.Time) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if ids := b.store.EvictAt(now); len(ids) != 0 {
+		evicted := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			evicted[id] = struct{}{}
+		}
+		for _, sub := range b.subscriptions {
+			sub.DropMessages(evicted)
+		}
+	}
+	// 释放预算不分先后，但提升和回填可能竞争同一份预算。
+	for _, name := range slices.Sorted(maps.Keys(b.subscriptions)) {
+		sub := b.subscriptions[name]
+		sub.promoteDelayedAt(now)
+		sub.redeliverExpiredAt(now)
+		sub.tryLoadOverflow()
 	}
 }
 
-// DisableConsumption 停止所有订阅的后台 goroutine。
-// 在 Raft 节点失去 shard leader 时调用。
-func (b *Broker) DisableConsumption() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.enableDispatch = false
+func (b *Broker) NextDue() (time.Time, bool) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	earliest, found := b.store.nextEvictAt()
 	for _, sub := range b.subscriptions {
-		sub.StopDispatching()
+		if due, ok := sub.NextDue(); ok && (!found || due.Before(earliest)) {
+			earliest, found = due, true
+		}
 	}
+	return earliest, found
+}
+
+// NewEmptyForRestore 保留影响重放的 TTL、存储上限和订阅预算，不复用旧正文。
+func (b *Broker) NewEmptyForRestore() (*Broker, error) {
+	var limit int64
+	if b.budget != nil {
+		limit = b.budget.Limit()
+	}
+	return NewForCluster(StoreConfig{RetentionTTL: b.store.retentionTTL, MaxBytes: b.store.maxBytes}, limit)
 }
 
 // SnapshotTopics 返回当前所有 topic 的快照数据，供 Raft 快照使用。

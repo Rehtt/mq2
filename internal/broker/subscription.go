@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -131,18 +132,17 @@ func newSubscriptionCore(name, topicName string, ackDeadline time.Duration, crea
 		ackDeadline = 30 * time.Second
 	}
 	s := &Subscription{
-		Name:         name,
-		TopicName:    topicName,
-		AckDeadline:  ackDeadline,
-		CreatedAt:    createdAt,
-		unacked:      make(map[string]*unackedEntry),
-		notify:       make(chan struct{}, 1),
-		stopCh:       make(chan struct{}),
-		store:        store,
-		budget:       budget,
-		ackNotify:    make(chan struct{}, 1),
-		wakeupCh:     make(chan struct{}, 1),
-		rateCalcTime: time.Now(),
+		Name:        name,
+		TopicName:   topicName,
+		AckDeadline: ackDeadline,
+		CreatedAt:   createdAt,
+		unacked:     make(map[string]*unackedEntry),
+		notify:      make(chan struct{}, 1),
+		stopCh:      make(chan struct{}),
+		store:       store,
+		budget:      budget,
+		ackNotify:   make(chan struct{}, 1),
+		wakeupCh:    make(chan struct{}, 1),
 	}
 	heap.Init(&s.delayed)
 	return s
@@ -265,6 +265,10 @@ func (s *Subscription) budgetRelease(msg *InternalMessage) {
 
 // Deliver 往订阅里塞一条消息。
 func (s *Subscription) Deliver(msg *InternalMessage) {
+	s.DeliverAt(msg, time.Now())
+}
+
+func (s *Subscription) DeliverAt(msg *InternalMessage, now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -273,7 +277,7 @@ func (s *Subscription) Deliver(msg *InternalMessage) {
 	cp := *msg
 	cp.DeliverCount = 0
 
-	if !cp.DeliverAfter.IsZero() && cp.DeliverAfter.After(time.Now()) {
+	if !cp.DeliverAfter.IsZero() && cp.DeliverAfter.After(now) {
 		s.budgetForceAcquire(&cp)
 		heap.Push(&s.delayed, &cp)
 		s.signalWakeup()
@@ -639,6 +643,12 @@ func (s *Subscription) nextDeadline() (time.Time, bool) {
 	return earliest, !earliest.IsZero()
 }
 
+func (s *Subscription) NextDue() (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nextDeadline()
+}
+
 func (s *Subscription) timerLoop(stop <-chan struct{}) {
 	rateTicker := time.NewTicker(5 * time.Second)
 	defer rateTicker.Stop()
@@ -686,7 +696,10 @@ func (s *Subscription) timerLoop(stop <-chan struct{}) {
 }
 
 func (s *Subscription) promoteDelayed() {
-	now := time.Now()
+	s.promoteDelayedAt(time.Now())
+}
+
+func (s *Subscription) promoteDelayedAt(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -717,21 +730,56 @@ func (s *Subscription) promoteDelayed() {
 }
 
 func (s *Subscription) redeliverExpired() {
-	now := time.Now()
+	s.redeliverExpiredAt(time.Now())
+}
+
+func (s *Subscription) redeliverExpiredAt(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	redelivered := false
+	var expired []string
 	for id, entry := range s.unacked {
-		if now.After(entry.deadline) {
-			// unacked 放回 pending，不用重复记账。
-			s.pending = append(s.pending, entry.msg)
-			delete(s.unacked, id)
-			redelivered = true
+		if !entry.deadline.After(now) {
+			expired = append(expired, id)
 		}
 	}
-	if redelivered && len(s.consumers) > 0 {
+	// 同一轮过期的消息按 ID 放回 pending，不依赖 map 顺序，也不重复记账。
+	slices.Sort(expired)
+	for _, id := range expired {
+		s.pending = append(s.pending, s.unacked[id].msg)
+		delete(s.unacked, id)
+	}
+	if len(expired) > 0 && len(s.consumers) > 0 {
 		s.signal()
+	}
+}
+
+func (s *Subscription) DropMessages(ids map[string]struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	drop := func(id string) bool {
+		_, found := ids[id]
+		return found
+	}
+	release := func(msg *InternalMessage) bool {
+		if !drop(msg.ID) {
+			return false
+		}
+		s.budgetRelease(msg)
+		return true
+	}
+	s.pending = slices.DeleteFunc(s.pending, release)
+	s.overflow = slices.DeleteFunc(s.overflow, drop)
+	before := len(s.delayed)
+	s.delayed = slices.DeleteFunc(s.delayed, release)
+	if len(s.delayed) != before {
+		heap.Init(&s.delayed)
+	}
+	for id := range ids {
+		if entry, found := s.unacked[id]; found {
+			s.budgetRelease(entry.msg)
+			delete(s.unacked, id)
+		}
 	}
 }
 
@@ -809,6 +857,7 @@ func (s *Subscription) StartDispatching() {
 		return
 	}
 	s.running = true
+	s.rateCalcTime = time.Now()
 	stop := s.stopCh
 	go s.timerLoop(stop)
 	go s.dispatch(stop)

@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
@@ -20,6 +21,7 @@ const (
 	raftTimeout    = 10 * time.Second
 	snapshotRetain = 2
 	applyTimeout   = 10 * time.Second
+	tickInterval   = 200 * time.Millisecond
 )
 
 type Shard struct {
@@ -30,6 +32,8 @@ type Shard struct {
 	logStore    *raftboltdb.BoltStore
 	stableStore *raftboltdb.BoltStore
 	snapStore   raft.SnapshotStore
+	stopMonitor context.CancelFunc
+	monitorDone chan struct{}
 }
 
 // ShardConfig 是创建单个 shard 所需的配置。
@@ -103,6 +107,7 @@ func NewShard(cfg ShardConfig) (*Shard, error) {
 		return nil, fmt.Errorf("创建 raft 实例失败: %w", err)
 	}
 
+	monitor, stop := context.WithCancel(context.Background())
 	s := &Shard{
 		id:          cfg.ID,
 		raft:        r,
@@ -111,9 +116,11 @@ func NewShard(cfg ShardConfig) (*Shard, error) {
 		logStore:    logStore,
 		stableStore: stableStore,
 		snapStore:   snapStore,
+		stopMonitor: stop,
+		monitorDone: make(chan struct{}),
 	}
 
-	go s.leadershipMonitor()
+	go s.leadershipMonitor(monitor.Done())
 
 	return s, nil
 }
@@ -125,15 +132,44 @@ func (s *Shard) Bootstrap(servers []raft.Server) error {
 	return f.Error()
 }
 
-func (s *Shard) leadershipMonitor() {
-	for isLeader := range s.raft.LeaderCh() {
-		if isLeader {
-			log.Printf("shard %d: 成为 leader", s.id)
-		} else {
-			log.Printf("shard %d: 不再是 leader", s.id)
+func (s *Shard) leadershipMonitor(stop <-chan struct{}) {
+	defer close(s.monitorDone)
+	ticker := time.NewTicker(tickInterval)
+	ticker.Stop()
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case isLeader, open := <-s.raft.LeaderCh():
+			if !open {
+				return
+			}
+			if isLeader {
+				log.Printf("shard %d: 成为 leader", s.id)
+				ticker.Reset(tickInterval)
+			} else {
+				log.Printf("shard %d: 不再是 leader", s.id)
+				ticker.Stop()
+			}
+		case <-ticker.C:
+			// 这里只读 leader 本地状态；读到旧状态只会让到期工作稍晚处理。
+			due, ok := s.fsm.NextDue()
+			if now := time.Now(); ok && !now.Before(due) {
+				if err := s.applyTick(now); err != nil {
+					log.Printf("shard %d: 提交 tick 失败: %v", s.id, err)
+				}
+			}
 		}
-		s.fsm.SetConsumption(isLeader)
 	}
+}
+
+func (s *Shard) applyTick(now time.Time) error {
+	data, err := MarshalCommand(pb.CommandType_CMD_TICK, &pb.TickCmd{NowUnixNano: now.UnixNano()})
+	if err != nil {
+		return err
+	}
+	return s.applyRaft(data)
 }
 
 func (s *Shard) IsLeader() bool {
@@ -352,11 +388,13 @@ func (s *Shard) AddVoter(nodeID, addr string) error {
 }
 
 func (s *Shard) Close() error {
-	s.fsm.Broker().Close()
+	s.stopMonitor()
 	f := s.raft.Shutdown()
+	<-s.monitorDone
 	if err := f.Error(); err != nil {
 		return err
 	}
+	s.fsm.Broker().Close()
 	s.logStore.Close()
 	s.stableStore.Close()
 	return nil

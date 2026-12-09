@@ -33,7 +33,7 @@ func newSnapshotBroker(t *testing.T, limit int64) *broker.Broker {
 func persistSnapshot(t *testing.T, source *broker.Broker) *memorySnapshotSink {
 	t.Helper()
 	sink := new(memorySnapshotSink)
-	if err := newFSMSnapshot(source).Persist(sink); err != nil {
+	if err := newFSMSnapshot(source, 0).Persist(sink); err != nil {
 		t.Fatal(err)
 	}
 	return sink
@@ -64,7 +64,7 @@ func TestSnapshotRestoreSubscriptionIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := newSnapshotBroker(t, 0)
-	if err := restoreFromSnapshot(persistSnapshot(t, source), restored); err != nil {
+	if _, err := restoreFromSnapshot(persistSnapshot(t, source), restored); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"A", "C"} {
@@ -129,7 +129,7 @@ func TestSnapshotRestoreQueueState(t *testing.T) {
 		t.Fatalf("快照前队列状态不符: %+v", original)
 	}
 	restored := newSnapshotBroker(t, 0)
-	if err := restoreFromSnapshot(persistSnapshot(t, source), restored); err != nil {
+	if _, err := restoreFromSnapshot(persistSnapshot(t, source), restored); err != nil {
 		t.Fatal(err)
 	}
 	sub, ok := restored.GetSubscription("sub")
@@ -184,7 +184,7 @@ func TestSnapshotRestoreStateFrames(t *testing.T) {
 		t.Fatalf("状态帧条目数不符: %v", sizes)
 	}
 	restored := newSnapshotBroker(t, 0)
-	if err := restoreFromSnapshot(sink, restored); err != nil {
+	if _, err := restoreFromSnapshot(sink, restored); err != nil {
 		t.Fatal(err)
 	}
 	got, ok := restored.GetSubscription("sub")
@@ -193,32 +193,27 @@ func TestSnapshotRestoreStateFrames(t *testing.T) {
 	}
 }
 
-func TestFSMRestoreConsumption(t *testing.T) {
-	source := newSnapshotBroker(t, 0)
-	if _, err := source.CreateTopic("topic"); err != nil {
-		t.Fatal(err)
-	}
-	sub, err := source.CreateSubscription("sub", "topic", time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := source.ApplyPublish("topic", []*broker.InternalMessage{{ID: "m1", Topic: "topic"}}); err != nil {
-		t.Fatal(err)
-	}
-	sub.PullAt(1, time.Now().Add(-time.Minute))
+func TestFSMRestoreLegacyAndInvalidSnapshot(t *testing.T) {
 	fsm := NewFSM(newSnapshotBroker(t, 0))
-	fsm.SetConsumption(true)
-	if err := fsm.Restore(io.NopCloser(persistSnapshot(t, source))); err != nil {
+	applyTestLog(t, fsm, commandLog(t, pb.CommandType_CMD_TICK, &pb.TickCmd{NowUnixNano: 42}))
+	var legacy bytes.Buffer
+	if err := writeSnapshotFrame(&legacy, frameTopicSnap, &pb.TopicSnap{Name: "topic"}); err != nil {
+		t.Fatal(err)
+	}
+	legacy.WriteByte(frameEnd)
+	if err := fsm.Restore(io.NopCloser(&legacy)); err != nil {
 		t.Fatal(err)
 	}
 	restored := fsm.Broker()
 	t.Cleanup(restored.Close)
-	sub, ok := restored.GetSubscription("sub")
-	if !ok {
-		t.Fatal("订阅未恢复")
+	if _, ok := restored.GetTopic("topic"); !ok || fsm.LastTick() != 0 {
+		t.Fatal("旧快照应恢复主题并将逻辑时钟置零")
 	}
 
 	var invalid bytes.Buffer
+	if err := writeSnapshotFrame(&invalid, frameFSMState, &pb.FSMStateSnap{LastTickUnixNano: 99}); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeSnapshotFrame(&invalid, frameSubState, &pb.SubStateSnap{Subscription: "不存在"}); err != nil {
 		t.Fatal(err)
 	}
@@ -226,16 +221,7 @@ func TestFSMRestoreConsumption(t *testing.T) {
 	if err := fsm.Restore(io.NopCloser(&invalid)); !errors.Is(err, broker.ErrSubscriptionNotFound) {
 		t.Fatalf("应报告订阅不存在，得到 %v", err)
 	}
-	if fsm.Broker() != restored {
-		t.Fatal("恢复失败时不应替换 broker")
-	}
-	_, messages := sub.AddConsumer()
-	select {
-	case msg, ok := <-messages:
-		if !ok || msg.ID != "m1" || msg.DeliverCount != 2 {
-			t.Fatalf("应收到第 2 次投递的 m1，得到 %+v", msg)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("leader 未重新投递租约已到期的消息")
+	if fsm.Broker() != restored || fsm.LastTick() != 0 {
+		t.Fatal("恢复失败时不应替换 broker 或逻辑时钟")
 	}
 }

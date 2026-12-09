@@ -15,9 +15,9 @@ import (
 
 // FSM 实现 raft.FSM，内部持有一个 Broker 实例。
 type FSM struct {
-	mu                 sync.Mutex
-	broker             *broker.Broker
-	consumptionEnabled bool
+	mu       sync.Mutex
+	broker   *broker.Broker
+	lastTick int64
 }
 
 func NewFSM(b *broker.Broker) *FSM {
@@ -30,16 +30,16 @@ func (f *FSM) Broker() *broker.Broker {
 	return f.broker
 }
 
-// SetConsumption 将领导权变化与快照恢复串行化。
-func (f *FSM) SetConsumption(enabled bool) {
+func (f *FSM) NextDue() (time.Time, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.consumptionEnabled = enabled
-	if enabled {
-		f.broker.EnableConsumption()
-	} else {
-		f.broker.DisableConsumption()
-	}
+	return f.broker.NextDue()
+}
+
+func (f *FSM) LastTick() int64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lastTick
 }
 
 // Apply 实现 raft.FSM.Apply。反序列化 RaftCommand 后调用对应 Broker 方法。
@@ -69,6 +69,8 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 		return f.applyPull(cmd.Payload)
 	case pb.CommandType_CMD_MODIFY_ACK_DEADLINE:
 		return f.applyModifyAckDeadline(cmd.Payload)
+	case pb.CommandType_CMD_TICK:
+		return f.applyTick(cmd.Payload)
 	default:
 		return fmt.Errorf("未知命令类型: %d", cmd.Type)
 	}
@@ -170,11 +172,21 @@ func (f *FSM) applyModifyAckDeadline(data []byte) interface{} {
 	return nil
 }
 
+func (f *FSM) applyTick(data []byte) error {
+	var cmd pb.TickCmd
+	if err := proto.Unmarshal(data, &cmd); err != nil {
+		return err
+	}
+	f.lastTick = max(f.lastTick, cmd.NowUnixNano)
+	f.broker.ApplyTick(time.Unix(0, f.lastTick))
+	return nil
+}
+
 // Snapshot 实现 raft.FSM.Snapshot。
 func (f *FSM) Snapshot() (raft.FSMSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return newFSMSnapshot(f.broker), nil
+	return newFSMSnapshot(f.broker, f.lastTick), nil
 }
 
 // Restore 实现 raft.FSM.Restore。
@@ -184,21 +196,20 @@ func (f *FSM) Restore(rc io.ReadCloser) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	newBroker, err := broker.NewForCluster(broker.StoreConfig{}, 0)
+	newBroker, err := f.broker.NewEmptyForRestore()
 	if err != nil {
 		return fmt.Errorf("恢复时创建 broker 失败: %w", err)
 	}
 
-	if err := restoreFromSnapshot(rc, newBroker); err != nil {
+	lastTick, err := restoreFromSnapshot(rc, newBroker)
+	if err != nil {
 		newBroker.Close()
 		return err
 	}
 
 	f.broker.Close()
 	f.broker = newBroker
-	if f.consumptionEnabled {
-		newBroker.EnableConsumption()
-	}
+	f.lastTick = lastTick
 	return nil
 }
 

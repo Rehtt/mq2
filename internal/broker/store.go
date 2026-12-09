@@ -48,6 +48,10 @@ type StoreConfig struct {
 }
 
 func NewMessageStore(cfg StoreConfig) (*MessageStore, error) {
+	return newMessageStore(cfg, true)
+}
+
+func newMessageStore(cfg StoreConfig, autoEvict bool) (*MessageStore, error) {
 	if cfg.RetentionTTL <= 0 {
 		cfg.RetentionTTL = 72 * time.Hour
 	}
@@ -77,7 +81,9 @@ func NewMessageStore(cfg StoreConfig) (*MessageStore, error) {
 		}
 	}
 
-	go s.cleanupLoop()
+	if autoEvict {
+		go s.cleanupLoop()
+	}
 	return s, nil
 }
 
@@ -91,6 +97,10 @@ func estimateSize(msg *InternalMessage) int64 {
 
 // Store 保存一份消息快照；如果开了落盘，也会顺手写文件。
 func (s *MessageStore) Store(msg *InternalMessage) {
+	s.StoreAt(msg, time.Now())
+}
+
+func (s *MessageStore) StoreAt(msg *InternalMessage, storedAt time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -99,7 +109,7 @@ func (s *MessageStore) Store(msg *InternalMessage) {
 	entry := &storedEntry{
 		seq:      s.seq,
 		msg:      &cp,
-		storedAt: time.Now(),
+		storedAt: storedAt,
 		size:     estimateSize(msg),
 	}
 
@@ -373,13 +383,37 @@ func (s *MessageStore) cleanupLoop() {
 }
 
 func (s *MessageStore) evict() {
+	s.EvictAt(time.Now())
+}
+
+func (s *MessageStore) OldestStoredAt() (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.ordered) == 0 {
+		return time.Time{}, false
+	}
+	return s.ordered[0].storedAt, true
+}
+
+func (s *MessageStore) nextEvictAt() (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.ordered) == 0 {
+		return time.Time{}, false
+	}
+	if s.maxBytes > 0 && s.currentBytes > s.maxBytes {
+		return time.Time{}, true
+	}
+	return s.ordered[0].storedAt.Add(s.retentionTTL), true
+}
+
+func (s *MessageStore) EvictAt(now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return
+		return nil
 	}
 
-	now := time.Now()
 	cutoff := 0
 	remainingBytes := s.currentBytes
 	for cutoff < len(s.ordered) {
@@ -392,20 +426,23 @@ func (s *MessageStore) evict() {
 		cutoff++
 	}
 	if cutoff == 0 {
-		return
+		return nil
 	}
 	if s.logFile != nil {
 		if err := s.writeEntries(s.ordered[cutoff:]); err != nil {
 			log.Printf("整理消息日志失败，保留原消息等待重试: %v", err)
-			return
+			return nil
 		}
 	}
+	ids := make([]string, 0, cutoff)
 	for _, entry := range s.ordered[:cutoff] {
+		ids = append(ids, entry.msg.ID)
 		delete(s.index, entry.msg.ID)
 	}
 	clear(s.ordered[:cutoff])
 	s.ordered = s.ordered[cutoff:]
 	s.currentBytes = remainingBytes
+	return ids
 }
 
 func (s *MessageStore) Close() {

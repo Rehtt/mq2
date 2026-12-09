@@ -18,6 +18,7 @@ enum CommandType {
   CMD_ACKNOWLEDGE          = 6;
   CMD_PULL                 = 7;
   CMD_MODIFY_ACK_DEADLINE  = 8;
+  CMD_TICK                 = 9;
 }
 
 message RaftCommand {
@@ -67,7 +68,15 @@ message ModifyAckDeadlineCmd {
   int64           new_deadline_unix_nano = 3;
 }
 
+message TickCmd {
+  int64 now_unix_nano = 1;
+}
+
 // ─── 快照帧 ──────────────────────────────────────────────────────────────────
+
+message FSMStateSnap {
+  int64 last_tick_unix_nano = 1;
+}
 
 message TopicSnap {
   string name                = 1;

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -134,6 +135,90 @@ func (tc *testCluster) waitForLeaders(t *testing.T, shardCount int, timeout time
 
 type countingForwarder struct {
 	calls int
+}
+
+func TestClusterTickFailover(t *testing.T) {
+	tc := newTestCluster(t, 3, 1)
+	t.Cleanup(tc.close)
+	for _, node := range tc.nodes {
+		instance := node.shards[0].raft
+		config := instance.ReloadableConfig()
+		config.HeartbeatTimeout = 500 * time.Millisecond
+		config.ElectionTimeout = 500 * time.Millisecond
+		if err := instance.ReloadConfig(config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaderIndex := func() int {
+		t.Helper()
+		tc.waitForLeaders(t, 1, 10*time.Second)
+		for index, node := range tc.nodes {
+			if node.shards[0].IsLeader() {
+				return index
+			}
+		}
+		t.Fatal("找不到 leader")
+		return -1
+	}
+	oldIndex := leaderIndex()
+	old := tc.nodes[oldIndex].shards[0]
+	if err := old.CreateTopic("topic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.CreateSubscription("sub", "topic", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := old.Publish("topic", []broker.RawMessage{{Payload: []byte("已确认")}, {Payload: []byte("待重投")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := old.Pull("sub", 2, 2*time.Second)
+	if err != nil || len(msgs) != 2 || msgs[0].ID != ids[0] || msgs[1].ID != ids[1] {
+		t.Fatalf("旧 leader 拉取结果不符：%v, %v", msgs, err)
+	}
+	if err := old.Acknowledge("sub", ids[:1]); err != nil {
+		t.Fatal(err)
+	}
+	sub, _ := old.GetSubscription("sub")
+	deadline := sub.ExportState()[0].Deadline
+	if err := tc.nodes[oldIndex].Close(); err != nil {
+		t.Fatal(err)
+	}
+	tc.nodes = slices.Delete(tc.nodes, oldIndex, oldIndex+1)
+	// 断开指向已关闭节点的内存连接，避免模拟网络等待不存在的应答。
+	for _, node := range tc.nodes {
+		node.shards[0].transport.(*raft.InmemTransport).Disconnect(old.transport.LocalAddr())
+	}
+	index := leaderIndex()
+	leader := tc.nodes[index].shards[0]
+	follower := tc.nodes[1-index].shards[0]
+	if err := leader.raft.Barrier(time.Second).Error(); err != nil {
+		t.Fatal(err)
+	}
+	if !time.Now().Before(deadline) {
+		t.Fatal("选举未在原可见性超时内完成")
+	}
+	if msgs, err := leader.Pull("sub", 2, time.Minute); err != nil || len(msgs) != 0 {
+		t.Fatalf("原租约到期前不应重投：%v, %v", msgs, err)
+	}
+	time.Sleep(time.Until(deadline))
+	for _, shard := range []*Shard{leader, follower} {
+		sub, ok := shard.GetSubscription("sub")
+		if !ok {
+			t.Fatal("切主后未恢复订阅")
+		}
+		want := []broker.SubStateEntry{{MessageID: ids[1], Kind: broker.SubStatePending, DeliverCount: 1}}
+		for !slices.Equal(sub.ExportState(), want) {
+			if time.Now().After(deadline.Add(3 * time.Second)) {
+				t.Fatalf("副本未重投，leader=%t，状态=%+v", shard.IsLeader(), sub.ExportState())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	msgs, err = leader.Pull("sub", 2, time.Minute)
+	if err != nil || len(msgs) != 1 || msgs[0].ID != ids[1] || msgs[0].DeliverCount != 2 {
+		t.Fatalf("应只重投未确认的消息：%v, %v", msgs, err)
+	}
 }
 
 func (f *countingForwarder) ForwardPublish(context.Context, string, string, []broker.RawMessage) ([]string, error) {

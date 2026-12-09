@@ -2,6 +2,8 @@ package broker
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 )
@@ -67,10 +69,15 @@ func (t *Topic) SubscriptionNames() []string {
 
 // Publish 会把消息分发到这个 topic 下面的所有订阅。
 func (t *Topic) Publish(msg *InternalMessage) {
+	t.PublishAt(msg, time.Now())
+}
+
+func (t *Topic) PublishAt(msg *InternalMessage, now time.Time) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	for _, sub := range t.subscriptions {
-		sub.Deliver(msg)
+	// 有限内存预算由所有订阅共享，固定投递顺序才能重放相同的溢出决定。
+	for _, name := range slices.Sorted(maps.Keys(t.subscriptions)) {
+		t.subscriptions[name].DeliverAt(msg, now)
 	}
 }
 
