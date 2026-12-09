@@ -1,8 +1,6 @@
 # TODO
 
 ## 集群缺口（下一轮）
-- 推模式 `pickBatch` 修改 unacked 不走 Raft，failover 后在途状态丢失，各副本消费状态可能不一致。
-- 非 leader 节点上的 `Subscribe` 不转发到 leader；`cluster.IsForwarded` 没有调用方，leader 切换期间转发可能来回循环。
 - README 三节点示例里 node-2、node-3 没有 `--join`，`peerAddrs` 为空，这两个节点无法把请求转发到 leader。
 - `Node.AddVoterToAllShards` 没有调用方，也没有 join RPC，无法动态加节点。
 - 集群模式 store 的 TTL 清理依赖各节点本机时钟，副本间结果不确定。

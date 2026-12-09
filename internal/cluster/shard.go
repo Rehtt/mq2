@@ -140,6 +140,11 @@ func (s *Shard) IsLeader() bool {
 	return s.raft.State() == raft.Leader
 }
 
+// LastIndex 返回分片最后一条 Raft 日志的索引。
+func (s *Shard) LastIndex() uint64 {
+	return s.raft.LastIndex()
+}
+
 func (s *Shard) LeaderAddr() (string, error) {
 	addr, _ := s.raft.LeaderWithID()
 	if addr == "" {
@@ -241,8 +246,12 @@ func (s *Shard) Publish(topicName string, msgs []broker.RawMessage) ([]string, e
 }
 
 func (s *Shard) Pull(subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error) {
+	sub, ok := s.fsm.Broker().GetSubscription(subscription)
+	// 这里读的是 leader 本地状态；读到旧状态只会让本次少拉，不影响一致性。
+	if ok && !sub.HasReady() {
+		return nil, nil
+	}
 	if visibilityTimeout <= 0 {
-		sub, ok := s.fsm.Broker().GetSubscription(subscription)
 		if !ok {
 			return nil, fmt.Errorf("%w: %q", broker.ErrSubscriptionNotFound, subscription)
 		}

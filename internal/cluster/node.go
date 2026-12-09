@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -66,14 +67,14 @@ type Node struct {
 
 // Forwarder 是节点间请求转发接口。
 type Forwarder interface {
-	ForwardPublish(addr string, topicName string, msgs []broker.RawMessage) ([]string, error)
-	ForwardPull(addr string, subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error)
-	ForwardCreateTopic(addr string, name string) error
-	ForwardDeleteTopic(addr string, name string) error
-	ForwardCreateSubscription(addr string, name, topic string, ackDeadline time.Duration) error
-	ForwardDeleteSubscription(addr string, name string) error
-	ForwardAcknowledge(addr string, subscription string, messageIDs []string) error
-	ForwardModifyAckDeadline(addr string, subscription string, messageIDs []string, newDeadline time.Duration) error
+	ForwardPublish(ctx context.Context, addr string, topicName string, msgs []broker.RawMessage) ([]string, error)
+	ForwardPull(ctx context.Context, addr string, subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error)
+	ForwardCreateTopic(ctx context.Context, addr string, name string) error
+	ForwardDeleteTopic(ctx context.Context, addr string, name string) error
+	ForwardCreateSubscription(ctx context.Context, addr string, name, topic string, ackDeadline time.Duration) error
+	ForwardDeleteSubscription(ctx context.Context, addr string, name string) error
+	ForwardAcknowledge(ctx context.Context, addr string, subscription string, messageIDs []string) error
+	ForwardModifyAckDeadline(ctx context.Context, addr string, subscription string, messageIDs []string, newDeadline time.Duration) error
 }
 
 func NewNode(cfg NodeConfig) (*Node, error) {
@@ -166,34 +167,43 @@ func (n *Node) shardLeaderGRPCAddr(s *Shard) (string, error) {
 	return "", fmt.Errorf("shard %d: 找不到 leader %s 的 gRPC 地址", s.id, leaderID)
 }
 
-func (n *Node) CreateTopic(name string) error {
-	s := n.getShard(name)
+// route 在本节点是 leader 时返回 local=true，否则返回首次转发的目标地址。
+func (n *Node) route(ctx context.Context, s *Shard) (local bool, addr string, err error) {
 	if s.IsLeader() {
-		return s.CreateTopic(name)
+		return true, "", nil
+	}
+	if IsForwarded(ctx) {
+		return false, "", fmt.Errorf("shard %d: 请求已被转发过一次，本节点仍不是 leader: %w", s.id, ErrNoLeader)
 	}
 	if n.forwarder == nil {
-		return fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
+		return false, "", fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
 	}
-	addr, err := n.shardLeaderGRPCAddr(s)
-	if err != nil {
-		return err
-	}
-	return n.forwarder.ForwardCreateTopic(addr, name)
+	addr, err = n.shardLeaderGRPCAddr(s)
+	return false, addr, err
 }
 
-func (n *Node) DeleteTopic(name string) error {
+func (n *Node) CreateTopic(ctx context.Context, name string) error {
 	s := n.getShard(name)
-	if s.IsLeader() {
-		return s.DeleteTopic(name)
-	}
-	if n.forwarder == nil {
-		return fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
-	}
-	addr, err := n.shardLeaderGRPCAddr(s)
+	local, addr, err := n.route(ctx, s)
 	if err != nil {
 		return err
 	}
-	return n.forwarder.ForwardDeleteTopic(addr, name)
+	if local {
+		return s.CreateTopic(name)
+	}
+	return n.forwarder.ForwardCreateTopic(ctx, addr, name)
+}
+
+func (n *Node) DeleteTopic(ctx context.Context, name string) error {
+	s := n.getShard(name)
+	local, addr, err := n.route(ctx, s)
+	if err != nil {
+		return err
+	}
+	if local {
+		return s.DeleteTopic(name)
+	}
+	return n.forwarder.ForwardDeleteTopic(ctx, addr, name)
 }
 
 func (n *Node) GetTopic(name string) (*broker.Topic, bool) {
@@ -213,19 +223,16 @@ func (n *Node) ListTopics() []*broker.Topic {
 	return all
 }
 
-func (n *Node) Publish(topicName string, msgs []broker.RawMessage) ([]string, error) {
+func (n *Node) Publish(ctx context.Context, topicName string, msgs []broker.RawMessage) ([]string, error) {
 	s := n.getShard(topicName)
-	if s.IsLeader() {
-		return s.Publish(topicName, msgs)
-	}
-	if n.forwarder == nil {
-		return nil, fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
-	}
-	addr, err := n.shardLeaderGRPCAddr(s)
+	local, addr, err := n.route(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	return n.forwarder.ForwardPublish(addr, topicName, msgs)
+	if local {
+		return s.Publish(topicName, msgs)
+	}
+	return n.forwarder.ForwardPublish(ctx, addr, topicName, msgs)
 }
 
 // ─── 路由层：subscription 相关操作 ───────────────────────────────────────────
@@ -233,19 +240,16 @@ func (n *Node) Publish(topicName string, msgs []broker.RawMessage) ([]string, er
 // subscription 的 shard 归属由其关联的 topic 决定。
 // 调用方需要提供 topicName 来确定路由。
 
-func (n *Node) CreateSubscription(name, topicName string, ackDeadline time.Duration) error {
+func (n *Node) CreateSubscription(ctx context.Context, name, topicName string, ackDeadline time.Duration) error {
 	s := n.getShard(topicName)
-	var err error
-	if s.IsLeader() {
+	local, addr, err := n.route(ctx, s)
+	if err != nil {
+		return err
+	}
+	if local {
 		err = s.CreateSubscription(name, topicName, ackDeadline)
-	} else if n.forwarder != nil {
-		addr, fErr := n.shardLeaderGRPCAddr(s)
-		if fErr != nil {
-			return fErr
-		}
-		err = n.forwarder.ForwardCreateSubscription(addr, name, topicName, ackDeadline)
 	} else {
-		return fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
+		err = n.forwarder.ForwardCreateSubscription(ctx, addr, name, topicName, ackDeadline)
 	}
 	if err == nil {
 		n.mu.Lock()
@@ -255,23 +259,20 @@ func (n *Node) CreateSubscription(name, topicName string, ackDeadline time.Durat
 	return err
 }
 
-func (n *Node) DeleteSubscription(name string) error {
+func (n *Node) DeleteSubscription(ctx context.Context, name string) error {
 	topicName := n.topicForSub(name)
 	if topicName == "" {
 		return fmt.Errorf("%w: %q 的路由信息缺失", broker.ErrSubscriptionNotFound, name)
 	}
 	s := n.getShard(topicName)
-	var err error
-	if s.IsLeader() {
+	local, addr, err := n.route(ctx, s)
+	if err != nil {
+		return err
+	}
+	if local {
 		err = s.DeleteSubscription(name)
-	} else if n.forwarder != nil {
-		addr, fErr := n.shardLeaderGRPCAddr(s)
-		if fErr != nil {
-			return fErr
-		}
-		err = n.forwarder.ForwardDeleteSubscription(addr, name)
 	} else {
-		return fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
+		err = n.forwarder.ForwardDeleteSubscription(ctx, addr, name)
 	}
 	if err == nil {
 		n.mu.Lock()
@@ -300,61 +301,52 @@ func (n *Node) topicForSub(subName string) string {
 	return ""
 }
 
-func (n *Node) Pull(subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error) {
+func (n *Node) Pull(ctx context.Context, subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error) {
 	topicName := n.topicForSub(subscription)
 	if topicName == "" {
 		return nil, fmt.Errorf("%w: %q 的路由信息缺失", broker.ErrSubscriptionNotFound, subscription)
 	}
 	s := n.getShard(topicName)
-	if s.IsLeader() {
-		return s.Pull(subscription, maxMessages, visibilityTimeout)
-	}
-	if n.forwarder == nil {
-		return nil, fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
-	}
-	addr, err := n.shardLeaderGRPCAddr(s)
+	local, addr, err := n.route(ctx, s)
 	if err != nil {
 		return nil, err
 	}
-	return n.forwarder.ForwardPull(addr, subscription, maxMessages, visibilityTimeout)
+	if local {
+		return s.Pull(subscription, maxMessages, visibilityTimeout)
+	}
+	return n.forwarder.ForwardPull(ctx, addr, subscription, maxMessages, visibilityTimeout)
 }
 
-func (n *Node) Acknowledge(subscription string, messageIDs []string) error {
+func (n *Node) Acknowledge(ctx context.Context, subscription string, messageIDs []string) error {
 	topicName := n.topicForSub(subscription)
 	if topicName == "" {
 		return fmt.Errorf("%w: %q 的路由信息缺失", broker.ErrSubscriptionNotFound, subscription)
 	}
 	s := n.getShard(topicName)
-	if s.IsLeader() {
+	local, addr, err := n.route(ctx, s)
+	if err != nil {
+		return err
+	}
+	if local {
 		return s.Acknowledge(subscription, messageIDs)
 	}
-	if n.forwarder == nil {
-		return fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
-	}
-	addr, err := n.shardLeaderGRPCAddr(s)
-	if err != nil {
-		return err
-	}
-	return n.forwarder.ForwardAcknowledge(addr, subscription, messageIDs)
+	return n.forwarder.ForwardAcknowledge(ctx, addr, subscription, messageIDs)
 }
 
-func (n *Node) ModifyAckDeadline(subscription string, messageIDs []string, newDeadline time.Duration) error {
+func (n *Node) ModifyAckDeadline(ctx context.Context, subscription string, messageIDs []string, newDeadline time.Duration) error {
 	topicName := n.topicForSub(subscription)
 	if topicName == "" {
 		return fmt.Errorf("%w: %q 的路由信息缺失", broker.ErrSubscriptionNotFound, subscription)
 	}
 	s := n.getShard(topicName)
-	if s.IsLeader() {
-		return s.ModifyAckDeadline(subscription, messageIDs, newDeadline)
-	}
-	if n.forwarder == nil {
-		return fmt.Errorf("非 leader 且没有配置转发器: %w", ErrNoLeader)
-	}
-	addr, err := n.shardLeaderGRPCAddr(s)
+	local, addr, err := n.route(ctx, s)
 	if err != nil {
 		return err
 	}
-	return n.forwarder.ForwardModifyAckDeadline(addr, subscription, messageIDs, newDeadline)
+	if local {
+		return s.ModifyAckDeadline(subscription, messageIDs, newDeadline)
+	}
+	return n.forwarder.ForwardModifyAckDeadline(ctx, addr, subscription, messageIDs, newDeadline)
 }
 
 func (n *Node) GetSubscription(name string) (*broker.Subscription, bool) {

@@ -28,8 +28,8 @@ func IsForwarded(ctx context.Context) bool {
 	return len(vals) > 0 && vals[0] == forwardedVal
 }
 
-func forwardCtx() (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.Background(), forwardTimeout)
+func forwardCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, forwardTimeout)
 	ctx = metadata.AppendToOutgoingContext(ctx, forwardedKey, forwardedVal)
 	return ctx, cancel
 }
@@ -62,7 +62,7 @@ func (f *GRPCForwarder) getClient(addr string) (pb.MQServiceClient, error) {
 	return pb.NewMQServiceClient(conn), nil
 }
 
-func (f *GRPCForwarder) ForwardPublish(addr string, topicName string, msgs []broker.RawMessage) ([]string, error) {
+func (f *GRPCForwarder) ForwardPublish(ctx context.Context, addr string, topicName string, msgs []broker.RawMessage) ([]string, error) {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return nil, err
@@ -79,7 +79,7 @@ func (f *GRPCForwarder) ForwardPublish(addr string, topicName string, msgs []bro
 		}
 	}
 
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	resp, err := client.Publish(ctx, &pb.PublishRequest{
 		Topic:    topicName,
@@ -91,13 +91,13 @@ func (f *GRPCForwarder) ForwardPublish(addr string, topicName string, msgs []bro
 	return resp.MessageIds, nil
 }
 
-func (f *GRPCForwarder) ForwardPull(addr string, subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error) {
+func (f *GRPCForwarder) ForwardPull(ctx context.Context, addr string, subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error) {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return nil, err
 	}
 
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	resp, err := client.Pull(ctx, &pb.PullRequest{
 		Subscription:             subscription,
@@ -129,34 +129,34 @@ func (f *GRPCForwarder) ForwardPull(addr string, subscription string, maxMessage
 	return msgs, nil
 }
 
-func (f *GRPCForwarder) ForwardCreateTopic(addr string, name string) error {
+func (f *GRPCForwarder) ForwardCreateTopic(ctx context.Context, addr string, name string) error {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	_, err = client.CreateTopic(ctx, &pb.CreateTopicRequest{Name: name})
 	return err
 }
 
-func (f *GRPCForwarder) ForwardDeleteTopic(addr string, name string) error {
+func (f *GRPCForwarder) ForwardDeleteTopic(ctx context.Context, addr string, name string) error {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	_, err = client.DeleteTopic(ctx, &pb.DeleteTopicRequest{Name: name})
 	return err
 }
 
-func (f *GRPCForwarder) ForwardCreateSubscription(addr string, name, topic string, ackDeadline time.Duration) error {
+func (f *GRPCForwarder) ForwardCreateSubscription(ctx context.Context, addr string, name, topic string, ackDeadline time.Duration) error {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	_, err = client.CreateSubscription(ctx, &pb.CreateSubscriptionRequest{
 		Name:               name,
@@ -166,23 +166,23 @@ func (f *GRPCForwarder) ForwardCreateSubscription(addr string, name, topic strin
 	return err
 }
 
-func (f *GRPCForwarder) ForwardDeleteSubscription(addr string, name string) error {
+func (f *GRPCForwarder) ForwardDeleteSubscription(ctx context.Context, addr string, name string) error {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	_, err = client.DeleteSubscription(ctx, &pb.DeleteSubscriptionRequest{Name: name})
 	return err
 }
 
-func (f *GRPCForwarder) ForwardAcknowledge(addr string, subscription string, messageIDs []string) error {
+func (f *GRPCForwarder) ForwardAcknowledge(ctx context.Context, addr string, subscription string, messageIDs []string) error {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	_, err = client.Acknowledge(ctx, &pb.AcknowledgeRequest{
 		Subscription: subscription,
@@ -191,12 +191,12 @@ func (f *GRPCForwarder) ForwardAcknowledge(addr string, subscription string, mes
 	return err
 }
 
-func (f *GRPCForwarder) ForwardModifyAckDeadline(addr string, subscription string, messageIDs []string, newDeadline time.Duration) error {
+func (f *GRPCForwarder) ForwardModifyAckDeadline(ctx context.Context, addr string, subscription string, messageIDs []string, newDeadline time.Duration) error {
 	client, err := f.getClient(addr)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := forwardCtx()
+	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
 	_, err = client.ModifyAckDeadline(ctx, &pb.ModifyAckDeadlineRequest{
 		Subscription:       subscription,

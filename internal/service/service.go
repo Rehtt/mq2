@@ -58,13 +58,13 @@ func toStatus(err error) error {
 
 // ─── Topic ──────────────────────────────────────────────────────────────────
 
-func (s *Service) CreateTopic(_ context.Context, req *pb.CreateTopicRequest) (*pb.CreateTopicResponse, error) {
+func (s *Service) CreateTopic(ctx context.Context, req *pb.CreateTopicRequest) (*pb.CreateTopicResponse, error) {
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "topic 名不能为空")
 	}
 
 	if s.isCluster() {
-		if err := s.node.CreateTopic(req.GetName()); err != nil {
+		if err := s.node.CreateTopic(ctx, req.GetName()); err != nil {
 			return nil, toStatus(err)
 		}
 		t, ok := s.node.GetTopic(req.GetName())
@@ -81,12 +81,12 @@ func (s *Service) CreateTopic(_ context.Context, req *pb.CreateTopicRequest) (*p
 	return &pb.CreateTopicResponse{Topic: topicToProto(t)}, nil
 }
 
-func (s *Service) DeleteTopic(_ context.Context, req *pb.DeleteTopicRequest) (*emptypb.Empty, error) {
+func (s *Service) DeleteTopic(ctx context.Context, req *pb.DeleteTopicRequest) (*emptypb.Empty, error) {
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "topic 名不能为空")
 	}
 	if s.isCluster() {
-		if err := s.node.DeleteTopic(req.GetName()); err != nil {
+		if err := s.node.DeleteTopic(ctx, req.GetName()); err != nil {
 			return nil, toStatus(err)
 		}
 		return &emptypb.Empty{}, nil
@@ -115,7 +115,7 @@ func (s *Service) ListTopics(_ context.Context, _ *pb.ListTopicsRequest) (*pb.Li
 
 // ─── Subscription ───────────────────────────────────────────────────────────
 
-func (s *Service) CreateSubscription(_ context.Context, req *pb.CreateSubscriptionRequest) (*pb.CreateSubscriptionResponse, error) {
+func (s *Service) CreateSubscription(ctx context.Context, req *pb.CreateSubscriptionRequest) (*pb.CreateSubscriptionResponse, error) {
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "subscription 名不能为空")
 	}
@@ -125,7 +125,7 @@ func (s *Service) CreateSubscription(_ context.Context, req *pb.CreateSubscripti
 	deadline := time.Duration(req.GetAckDeadlineSeconds()) * time.Second
 
 	if s.isCluster() {
-		if err := s.node.CreateSubscription(req.GetName(), req.GetTopic(), deadline); err != nil {
+		if err := s.node.CreateSubscription(ctx, req.GetName(), req.GetTopic(), deadline); err != nil {
 			return nil, toStatus(err)
 		}
 		sub, ok := s.node.GetSubscription(req.GetName())
@@ -142,12 +142,12 @@ func (s *Service) CreateSubscription(_ context.Context, req *pb.CreateSubscripti
 	return &pb.CreateSubscriptionResponse{Subscription: subToProto(sub)}, nil
 }
 
-func (s *Service) DeleteSubscription(_ context.Context, req *pb.DeleteSubscriptionRequest) (*emptypb.Empty, error) {
+func (s *Service) DeleteSubscription(ctx context.Context, req *pb.DeleteSubscriptionRequest) (*emptypb.Empty, error) {
 	if req.GetName() == "" {
 		return nil, status.Error(codes.InvalidArgument, "subscription 名不能为空")
 	}
 	if s.isCluster() {
-		if err := s.node.DeleteSubscription(req.GetName()); err != nil {
+		if err := s.node.DeleteSubscription(ctx, req.GetName()); err != nil {
 			return nil, toStatus(err)
 		}
 		return &emptypb.Empty{}, nil
@@ -160,7 +160,7 @@ func (s *Service) DeleteSubscription(_ context.Context, req *pb.DeleteSubscripti
 
 // ─── Publish ────────────────────────────────────────────────────────────────
 
-func (s *Service) Publish(_ context.Context, req *pb.PublishRequest) (*pb.PublishResponse, error) {
+func (s *Service) Publish(ctx context.Context, req *pb.PublishRequest) (*pb.PublishResponse, error) {
 	if req.GetTopic() == "" {
 		return nil, status.Error(codes.InvalidArgument, "topic 不能为空")
 	}
@@ -180,7 +180,7 @@ func (s *Service) Publish(_ context.Context, req *pb.PublishRequest) (*pb.Publis
 	}
 
 	if s.isCluster() {
-		ids, err := s.node.Publish(req.GetTopic(), raws)
+		ids, err := s.node.Publish(ctx, req.GetTopic(), raws)
 		if err != nil {
 			return nil, toStatus(err)
 		}
@@ -196,17 +196,19 @@ func (s *Service) Publish(_ context.Context, req *pb.PublishRequest) (*pb.Publis
 
 // ─── Subscribe (Push mode: server-side streaming) ───────────────────────────
 
+const (
+	subscribePullBatch = 64
+	subscribeIdleWait  = 200 * time.Millisecond
+)
+
 func (s *Service) Subscribe(req *pb.SubscribeRequest, stream pb.MQService_SubscribeServer) error {
 	if req.GetSubscription() == "" {
 		return status.Error(codes.InvalidArgument, "subscription 不能为空")
 	}
-	var sub *broker.Subscription
-	var ok bool
 	if s.isCluster() {
-		sub, ok = s.node.GetSubscription(req.GetSubscription())
-	} else {
-		sub, ok = s.broker.GetSubscription(req.GetSubscription())
+		return s.subscribeCluster(req.GetSubscription(), stream)
 	}
+	sub, ok := s.broker.GetSubscription(req.GetSubscription())
 	if !ok {
 		return toStatus(fmt.Errorf("%w: %q", broker.ErrSubscriptionNotFound, req.GetSubscription()))
 	}
@@ -232,9 +234,52 @@ func (s *Service) Subscribe(req *pb.SubscribeRequest, stream pb.MQService_Subscr
 	}
 }
 
+func (s *Service) subscribeCluster(name string, stream pb.MQService_SubscribeServer) error {
+	if _, ok := s.node.GetSubscription(name); !ok {
+		return toStatus(fmt.Errorf("%w: %q", broker.ErrSubscriptionNotFound, name))
+	}
+	ctx := stream.Context()
+	for ctx.Err() == nil {
+		// 若 Pull 已在 Raft 提交，但 ctx 在返回消息前被取消，这批消息只能等确认期限到期后重投。
+		msgs, err := s.node.Pull(ctx, name, subscribePullBatch, 0)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return toStatus(err)
+		}
+		if len(msgs) == 0 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(subscribeIdleWait):
+				continue
+			}
+		}
+		for index, msg := range msgs {
+			if sendErr := stream.Send(msgToProto(msg, name)); sendErr != nil {
+				ids := make([]string, 0, len(msgs)-index)
+				for _, unsent := range msgs[index:] {
+					ids = append(ids, unsent.ID)
+				}
+				requeueCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				requeueErr := s.node.ModifyAckDeadline(requeueCtx, name, ids, 0)
+				cancel()
+				if requeueErr != nil {
+					log.Printf("订阅 %q 发送失败：%v；%d 条未送消息回队失败：%v", name, sendErr, len(ids), requeueErr)
+				} else {
+					log.Printf("订阅 %q 发送失败：%v；已将 %d 条未送消息放回队列", name, sendErr, len(ids))
+				}
+				return toStatus(sendErr)
+			}
+		}
+	}
+	return nil
+}
+
 // ─── Pull (Pull mode: client requests a batch) ─────────────────────────────
 
-func (s *Service) Pull(_ context.Context, req *pb.PullRequest) (*pb.PullResponse, error) {
+func (s *Service) Pull(ctx context.Context, req *pb.PullRequest) (*pb.PullResponse, error) {
 	if req.GetSubscription() == "" {
 		return nil, status.Error(codes.InvalidArgument, "subscription 不能为空")
 	}
@@ -247,7 +292,7 @@ func (s *Service) Pull(_ context.Context, req *pb.PullRequest) (*pb.PullResponse
 	var msgs []*broker.InternalMessage
 	var err error
 	if s.isCluster() {
-		msgs, err = s.node.Pull(req.GetSubscription(), maxMessages, visibilityTimeout)
+		msgs, err = s.node.Pull(ctx, req.GetSubscription(), maxMessages, visibilityTimeout)
 	} else {
 		msgs, err = s.broker.Pull(req.GetSubscription(), maxMessages, visibilityTimeout)
 	}
@@ -264,13 +309,13 @@ func (s *Service) Pull(_ context.Context, req *pb.PullRequest) (*pb.PullResponse
 
 // ─── Acknowledge ────────────────────────────────────────────────────────────
 
-func (s *Service) Acknowledge(_ context.Context, req *pb.AcknowledgeRequest) (*emptypb.Empty, error) {
+func (s *Service) Acknowledge(ctx context.Context, req *pb.AcknowledgeRequest) (*emptypb.Empty, error) {
 	if req.GetSubscription() == "" {
 		return nil, status.Error(codes.InvalidArgument, "subscription 不能为空")
 	}
 	var err error
 	if s.isCluster() {
-		err = s.node.Acknowledge(req.GetSubscription(), req.GetMessageIds())
+		err = s.node.Acknowledge(ctx, req.GetSubscription(), req.GetMessageIds())
 	} else {
 		err = s.broker.Acknowledge(req.GetSubscription(), req.GetMessageIds())
 	}
@@ -282,7 +327,7 @@ func (s *Service) Acknowledge(_ context.Context, req *pb.AcknowledgeRequest) (*e
 
 // ─── ModifyAckDeadline ──────────────────────────────────────────────────────
 
-func (s *Service) ModifyAckDeadline(_ context.Context, req *pb.ModifyAckDeadlineRequest) (*emptypb.Empty, error) {
+func (s *Service) ModifyAckDeadline(ctx context.Context, req *pb.ModifyAckDeadlineRequest) (*emptypb.Empty, error) {
 	if req.GetSubscription() == "" {
 		return nil, status.Error(codes.InvalidArgument, "subscription 不能为空")
 	}
@@ -292,7 +337,7 @@ func (s *Service) ModifyAckDeadline(_ context.Context, req *pb.ModifyAckDeadline
 	newDeadline := time.Duration(req.GetAckDeadlineSeconds()) * time.Second
 	var err error
 	if s.isCluster() {
-		err = s.node.ModifyAckDeadline(req.GetSubscription(), req.GetMessageIds(), newDeadline)
+		err = s.node.ModifyAckDeadline(ctx, req.GetSubscription(), req.GetMessageIds(), newDeadline)
 	} else {
 		err = s.broker.ModifyAckDeadline(req.GetSubscription(), req.GetMessageIds(), newDeadline)
 	}

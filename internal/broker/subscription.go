@@ -148,6 +148,13 @@ func newSubscriptionCore(name, topicName string, ackDeadline time.Duration, crea
 	return s
 }
 
+// HasReady 返回订阅是否有可立即拉取的消息。
+func (s *Subscription) HasReady() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.pending) > 0 || len(s.overflow) > 0
+}
+
 // ExportState 按队列导出未完成消息，保留队列顺序和延时堆的布局。
 func (s *Subscription) ExportState() []SubStateEntry {
 	s.mu.Lock()
