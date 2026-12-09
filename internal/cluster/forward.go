@@ -140,15 +140,19 @@ func (f *GRPCForwarder) ForwardPull(ctx context.Context, addr string, subscripti
 	return msgs, nil
 }
 
-func (f *GRPCForwarder) ForwardCreateTopic(ctx context.Context, addr string, name string) error {
+func (f *GRPCForwarder) ForwardCreateTopic(ctx context.Context, addr string, name string) (broker.TopicSnapshot, error) {
 	client, err := f.getClient(addr)
 	if err != nil {
-		return err
+		return broker.TopicSnapshot{}, err
 	}
 	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
-	_, err = client.CreateTopic(ctx, &pb.CreateTopicRequest{Name: name})
-	return err
+	resp, err := client.CreateTopic(ctx, &pb.CreateTopicRequest{Name: name})
+	if err != nil {
+		return broker.TopicSnapshot{}, err
+	}
+	topic := resp.GetTopic()
+	return broker.TopicSnapshot{Name: topic.GetName(), CreatedAt: topic.GetCreatedAt().AsTime()}, nil
 }
 
 func (f *GRPCForwarder) ForwardDeleteTopic(ctx context.Context, addr string, name string) error {
@@ -162,19 +166,28 @@ func (f *GRPCForwarder) ForwardDeleteTopic(ctx context.Context, addr string, nam
 	return err
 }
 
-func (f *GRPCForwarder) ForwardCreateSubscription(ctx context.Context, addr string, name, topic string, ackDeadline time.Duration) error {
+func (f *GRPCForwarder) ForwardCreateSubscription(ctx context.Context, addr string, name, topic string, ackDeadline time.Duration) (broker.SubscriptionSnapshot, error) {
 	client, err := f.getClient(addr)
 	if err != nil {
-		return err
+		return broker.SubscriptionSnapshot{}, err
 	}
 	ctx, cancel := forwardCtx(ctx)
 	defer cancel()
-	_, err = client.CreateSubscription(ctx, &pb.CreateSubscriptionRequest{
+	resp, err := client.CreateSubscription(ctx, &pb.CreateSubscriptionRequest{
 		Name:               name,
 		Topic:              topic,
 		AckDeadlineSeconds: int32(ackDeadline / time.Second),
 	})
-	return err
+	if err != nil {
+		return broker.SubscriptionSnapshot{}, err
+	}
+	sub := resp.GetSubscription()
+	return broker.SubscriptionSnapshot{
+		Name:        sub.GetName(),
+		TopicName:   sub.GetTopic(),
+		AckDeadline: time.Duration(sub.GetAckDeadlineSeconds()) * time.Second,
+		CreatedAt:   sub.GetCreatedAt().AsTime(),
+	}, nil
 }
 
 func (f *GRPCForwarder) ForwardDeleteSubscription(ctx context.Context, addr string, name string) error {

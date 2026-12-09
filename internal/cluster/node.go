@@ -71,9 +71,9 @@ type Forwarder interface {
 	ForwardJoin(ctx context.Context, addr string, req *pb.JoinRequest) error
 	ForwardPublish(ctx context.Context, addr string, topicName string, msgs []broker.RawMessage) ([]string, error)
 	ForwardPull(ctx context.Context, addr string, subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error)
-	ForwardCreateTopic(ctx context.Context, addr string, name string) error
+	ForwardCreateTopic(ctx context.Context, addr string, name string) (broker.TopicSnapshot, error)
 	ForwardDeleteTopic(ctx context.Context, addr string, name string) error
-	ForwardCreateSubscription(ctx context.Context, addr string, name, topic string, ackDeadline time.Duration) error
+	ForwardCreateSubscription(ctx context.Context, addr string, name, topic string, ackDeadline time.Duration) (broker.SubscriptionSnapshot, error)
 	ForwardDeleteSubscription(ctx context.Context, addr string, name string) error
 	ForwardAcknowledge(ctx context.Context, addr string, subscription string, messageIDs []string) error
 	ForwardModifyAckDeadline(ctx context.Context, addr string, subscription string, messageIDs []string, newDeadline time.Duration) error
@@ -188,16 +188,23 @@ func (n *Node) route(ctx context.Context, s *Shard) (local bool, addr string, er
 	return false, addr, err
 }
 
-func (n *Node) CreateTopic(ctx context.Context, name string) error {
+func (n *Node) CreateTopic(ctx context.Context, name string) (broker.TopicSnapshot, error) {
 	s := n.getShard(name)
 	local, addr, err := n.route(ctx, s)
 	if err != nil {
-		return err
+		return broker.TopicSnapshot{}, err
 	}
-	if local {
-		return s.CreateTopic(name)
+	if !local {
+		return n.forwarder.ForwardCreateTopic(ctx, addr, name)
 	}
-	return n.forwarder.ForwardCreateTopic(ctx, addr, name)
+	if err := s.CreateTopic(name); err != nil {
+		return broker.TopicSnapshot{}, err
+	}
+	topic, ok := s.GetTopic(name)
+	if !ok {
+		return broker.TopicSnapshot{}, fmt.Errorf("topic %q 创建后无法读取", name)
+	}
+	return broker.TopicSnapshot{Name: topic.Name, CreatedAt: topic.CreatedAt}, nil
 }
 
 func (n *Node) DeleteTopic(ctx context.Context, name string) error {
@@ -246,23 +253,34 @@ func (n *Node) Publish(ctx context.Context, topicName string, msgs []broker.RawM
 // subscription 的 shard 归属由其关联的 topic 决定。
 // 调用方需要提供 topicName 来确定路由。
 
-func (n *Node) CreateSubscription(ctx context.Context, name, topicName string, ackDeadline time.Duration) error {
+func (n *Node) CreateSubscription(ctx context.Context, name, topicName string, ackDeadline time.Duration) (broker.SubscriptionSnapshot, error) {
 	s := n.getShard(topicName)
 	local, addr, err := n.route(ctx, s)
 	if err != nil {
-		return err
+		return broker.SubscriptionSnapshot{}, err
 	}
+	var snapshot broker.SubscriptionSnapshot
 	if local {
-		err = s.CreateSubscription(name, topicName, ackDeadline)
+		if err := s.CreateSubscription(name, topicName, ackDeadline); err != nil {
+			return broker.SubscriptionSnapshot{}, err
+		}
+		sub, ok := s.GetSubscription(name)
+		if !ok {
+			return broker.SubscriptionSnapshot{}, fmt.Errorf("subscription %q 创建后无法读取", name)
+		}
+		snapshot = broker.SubscriptionSnapshot{
+			Name: sub.Name, TopicName: sub.TopicName, AckDeadline: sub.AckDeadline, CreatedAt: sub.CreatedAt,
+		}
 	} else {
-		err = n.forwarder.ForwardCreateSubscription(ctx, addr, name, topicName, ackDeadline)
+		snapshot, err = n.forwarder.ForwardCreateSubscription(ctx, addr, name, topicName, ackDeadline)
+		if err != nil {
+			return broker.SubscriptionSnapshot{}, err
+		}
 	}
-	if err == nil {
-		n.mu.Lock()
-		n.subToTopic[name] = topicName
-		n.mu.Unlock()
-	}
-	return err
+	n.mu.Lock()
+	n.subToTopic[name] = topicName
+	n.mu.Unlock()
+	return snapshot, nil
 }
 
 func (n *Node) DeleteSubscription(ctx context.Context, name string) error {

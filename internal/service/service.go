@@ -81,14 +81,13 @@ func (s *Service) CreateTopic(ctx context.Context, req *pb.CreateTopicRequest) (
 	}
 
 	if s.isCluster() {
-		if err := s.node.CreateTopic(ctx, req.GetName()); err != nil {
+		topic, err := s.node.CreateTopic(ctx, req.GetName())
+		if err != nil {
 			return nil, toStatus(err)
 		}
-		t, ok := s.node.GetTopic(req.GetName())
-		if !ok {
-			return nil, toStatus(errors.New("topic 创建后无法读取"))
-		}
-		return &pb.CreateTopicResponse{Topic: topicToProto(t)}, nil
+		return &pb.CreateTopicResponse{Topic: &pb.TopicInfo{
+			Name: topic.Name, CreatedAt: timestamppb.New(topic.CreatedAt),
+		}}, nil
 	}
 
 	t, err := s.broker.CreateTopic(req.GetName())
@@ -142,14 +141,16 @@ func (s *Service) CreateSubscription(ctx context.Context, req *pb.CreateSubscrip
 	deadline := time.Duration(req.GetAckDeadlineSeconds()) * time.Second
 
 	if s.isCluster() {
-		if err := s.node.CreateSubscription(ctx, req.GetName(), req.GetTopic(), deadline); err != nil {
+		sub, err := s.node.CreateSubscription(ctx, req.GetName(), req.GetTopic(), deadline)
+		if err != nil {
 			return nil, toStatus(err)
 		}
-		sub, ok := s.node.GetSubscription(req.GetName())
-		if !ok {
-			return nil, toStatus(errors.New("subscription 创建后无法读取"))
-		}
-		return &pb.CreateSubscriptionResponse{Subscription: subToProto(sub)}, nil
+		return &pb.CreateSubscriptionResponse{Subscription: &pb.SubscriptionInfo{
+			Name:               sub.Name,
+			Topic:              sub.TopicName,
+			AckDeadlineSeconds: int32(sub.AckDeadline / time.Second),
+			CreatedAt:          timestamppb.New(sub.CreatedAt),
+		}}, nil
 	}
 
 	sub, err := s.broker.CreateSubscription(req.GetName(), req.GetTopic(), deadline)

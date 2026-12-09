@@ -237,9 +237,9 @@ func (f *countingForwarder) ForwardPull(context.Context, string, string, int, ti
 	return nil, nil
 }
 
-func (f *countingForwarder) ForwardCreateTopic(context.Context, string, string) error {
+func (f *countingForwarder) ForwardCreateTopic(context.Context, string, string) (broker.TopicSnapshot, error) {
 	f.calls++
-	return nil
+	return broker.TopicSnapshot{}, nil
 }
 
 func (f *countingForwarder) ForwardDeleteTopic(context.Context, string, string) error {
@@ -247,9 +247,9 @@ func (f *countingForwarder) ForwardDeleteTopic(context.Context, string, string) 
 	return nil
 }
 
-func (f *countingForwarder) ForwardCreateSubscription(context.Context, string, string, string, time.Duration) error {
+func (f *countingForwarder) ForwardCreateSubscription(context.Context, string, string, string, time.Duration) (broker.SubscriptionSnapshot, error) {
 	f.calls++
-	return nil
+	return broker.SubscriptionSnapshot{}, nil
 }
 
 func (f *countingForwarder) ForwardDeleteSubscription(context.Context, string, string) error {
@@ -280,10 +280,10 @@ func TestForwardedRequestNotForwardedAgain(t *testing.T) {
 		}
 	}
 	ctx := t.Context()
-	if err := leader.CreateTopic(ctx, "orders"); err != nil {
+	if _, err := leader.CreateTopic(ctx, "orders"); err != nil {
 		t.Fatal(err)
 	}
-	if err := leader.CreateSubscription(ctx, "billing", "orders", 30*time.Second); err != nil {
+	if _, err := leader.CreateSubscription(ctx, "billing", "orders", 30*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(3 * time.Second); ; {
@@ -302,10 +302,13 @@ func TestForwardedRequestNotForwardedAgain(t *testing.T) {
 		name string
 		call func() error
 	}{
-		{"CreateTopic", func() error { return follower.CreateTopic(marked, "orders") }},
+		{"CreateTopic", func() error { _, err := follower.CreateTopic(marked, "orders"); return err }},
 		{"DeleteTopic", func() error { return follower.DeleteTopic(marked, "orders") }},
 		{"Publish", func() error { _, err := follower.Publish(marked, "orders", nil); return err }},
-		{"CreateSubscription", func() error { return follower.CreateSubscription(marked, "billing", "orders", time.Second) }},
+		{"CreateSubscription", func() error {
+			_, err := follower.CreateSubscription(marked, "billing", "orders", time.Second)
+			return err
+		}},
 		{"DeleteSubscription", func() error { return follower.DeleteSubscription(marked, "billing") }},
 		{"Pull", func() error { _, err := follower.Pull(marked, "billing", 1, 0); return err }},
 		{"Acknowledge", func() error { return follower.Acknowledge(marked, "billing", nil) }},
@@ -318,7 +321,7 @@ func TestForwardedRequestNotForwardedAgain(t *testing.T) {
 	if forwarder.calls != 0 {
 		t.Fatalf("已标记请求又转发了 %d 次", forwarder.calls)
 	}
-	if err := follower.CreateTopic(ctx, "orders"); err != nil || forwarder.calls != 1 {
+	if _, err := follower.CreateTopic(ctx, "orders"); err != nil || forwarder.calls != 1 {
 		t.Fatalf("普通请求转发了 %d 次，期望 1 次，错误：%v", forwarder.calls, err)
 	}
 }
@@ -330,11 +333,11 @@ func TestClusterSingleNodePublishPull(t *testing.T) {
 
 	node := tc.nodes[0]
 
-	if err := node.CreateTopic(t.Context(), "orders"); err != nil {
+	if _, err := node.CreateTopic(t.Context(), "orders"); err != nil {
 		t.Fatalf("CreateTopic: %v", err)
 	}
 
-	if err := node.CreateSubscription(t.Context(), "sub1", "orders", 30*time.Second); err != nil {
+	if _, err := node.CreateSubscription(t.Context(), "sub1", "orders", 30*time.Second); err != nil {
 		t.Fatalf("CreateSubscription: %v", err)
 	}
 
@@ -383,11 +386,11 @@ func TestClusterMultiNodeReplication(t *testing.T) {
 	// 在 node 0 上操作（它可能是某些 shard 的 leader）
 	node := tc.nodes[0]
 
-	if err := node.CreateTopic(t.Context(), "events"); err != nil {
+	if _, err := node.CreateTopic(t.Context(), "events"); err != nil {
 		t.Fatalf("CreateTopic: %v", err)
 	}
 
-	if err := node.CreateSubscription(t.Context(), "sub-events", "events", 30*time.Second); err != nil {
+	if _, err := node.CreateSubscription(t.Context(), "sub-events", "events", 30*time.Second); err != nil {
 		t.Fatalf("CreateSubscription: %v", err)
 	}
 
@@ -424,7 +427,7 @@ func TestClusterTopicSharding(t *testing.T) {
 
 	topics := []string{"alpha", "beta", "gamma", "delta", "epsilon", "zeta"}
 	for _, name := range topics {
-		if err := node.CreateTopic(t.Context(), name); err != nil {
+		if _, err := node.CreateTopic(t.Context(), name); err != nil {
 			t.Fatalf("CreateTopic(%s): %v", name, err)
 		}
 	}
@@ -449,7 +452,7 @@ func TestClusterGetMessage(t *testing.T) {
 
 	node := tc.nodes[0]
 
-	if err := node.CreateTopic(t.Context(), "test-topic"); err != nil {
+	if _, err := node.CreateTopic(t.Context(), "test-topic"); err != nil {
 		t.Fatal(err)
 	}
 

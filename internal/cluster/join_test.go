@@ -34,7 +34,7 @@ func incomingForward(ctx context.Context) context.Context {
 	return metadata.NewIncomingContext(ctx, metadata.Pairs(forwardedKey, forwardedVal))
 }
 
-func (f *loopbackForwarder) ForwardCreateTopic(ctx context.Context, addr, name string) error {
+func (f *loopbackForwarder) ForwardCreateTopic(ctx context.Context, addr, name string) (broker.TopicSnapshot, error) {
 	return f.nodes[addr].CreateTopic(incomingForward(ctx), name)
 }
 
@@ -42,7 +42,7 @@ func (f *loopbackForwarder) ForwardPublish(ctx context.Context, addr, topic stri
 	return f.nodes[addr].Publish(incomingForward(ctx), topic, msgs)
 }
 
-func (f *loopbackForwarder) ForwardCreateSubscription(ctx context.Context, addr, name, topic string, deadline time.Duration) error {
+func (f *loopbackForwarder) ForwardCreateSubscription(ctx context.Context, addr, name, topic string, deadline time.Duration) (broker.SubscriptionSnapshot, error) {
 	return f.nodes[addr].CreateSubscription(incomingForward(ctx), name, topic, deadline)
 }
 
@@ -113,6 +113,23 @@ func requireJoined(t *testing.T, shard *Shard, member *Node) {
 	}
 }
 
+func NewLaggingFollowerForTest(t *testing.T) (leader, follower *Node) {
+	t.Helper()
+	nodes, _ := newJoinNodes(t, 1, "node-0", "node-1", "node-2")
+	leader, follower = nodes[0], nodes[1]
+	for _, member := range nodes[1:] {
+		if err := leader.Join(t.Context(), member.ID(), member.ID(), member.GRPCAddr(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitForJoinState(t, "follower 学到 leader 地址", func() bool {
+		addr, err := follower.shardLeaderGRPCAddr(follower.shards[0])
+		return err == nil && addr == leader.GRPCAddr()
+	})
+	leader.shards[0].transport.(*raft.InmemTransport).Disconnect(follower.shards[0].transport.LocalAddr())
+	return leader, follower
+}
+
 func TestJoinAddsNodeToAllShards(t *testing.T) {
 	nodes, _ := newJoinNodes(t, 2, "node-0", "node-new")
 	leader, member := nodes[0], nodes[1]
@@ -127,7 +144,7 @@ func TestJoinAddsNodeToAllShards(t *testing.T) {
 			requireJoined(t, shard, member)
 		}
 	}
-	if err := leader.CreateTopic(t.Context(), "topic"); err != nil {
+	if _, err := leader.CreateTopic(t.Context(), "topic"); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := leader.Publish(t.Context(), "topic", []broker.RawMessage{{Payload: []byte("正文")}})
@@ -210,7 +227,7 @@ func TestFollowerForwardsWithoutStaticPeers(t *testing.T) {
 	if routeErr != nil {
 		t.Fatal(routeErr)
 	}
-	if err := follower.CreateTopic(t.Context(), "topic"); err != nil {
+	if _, err := follower.CreateTopic(t.Context(), "topic"); err != nil {
 		t.Fatal(err)
 	}
 	ids, err := follower.Publish(t.Context(), "topic", []broker.RawMessage{{Payload: []byte("正文")}})
