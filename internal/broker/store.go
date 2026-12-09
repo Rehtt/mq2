@@ -414,8 +414,12 @@ func (s *MessageStore) Close() {
 	s.closed = true
 	close(s.stopCh)
 	if s.logFile != nil {
-		s.logFile.Sync()
-		s.logFile.Close()
+		if err := s.logFile.Sync(); err != nil {
+			log.Printf("同步消息日志失败: %v", err)
+		}
+		if err := s.logFile.Close(); err != nil {
+			log.Printf("关闭消息日志失败: %v", err)
+		}
 		s.logFile = nil
 	}
 }

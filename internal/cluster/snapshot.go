@@ -48,7 +48,7 @@ func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) error {
 			CreatedAtUnixNano: t.CreatedAt.UnixNano(),
 		}
 		if err := writeSnapshotFrame(sink, frameTopicSnap, snap); err != nil {
-			sink.Cancel()
+			_ = sink.Cancel()
 			return fmt.Errorf("写入 topic 快照帧失败: %w", err)
 		}
 	}
@@ -61,7 +61,7 @@ func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) error {
 			CreatedAtUnixNano:  sub.CreatedAt.UnixNano(),
 		}
 		if err := writeSnapshotFrame(sink, frameSubSnap, snap); err != nil {
-			sink.Cancel()
+			_ = sink.Cancel()
 			return fmt.Errorf("写入 subscription 快照帧失败: %w", err)
 		}
 	}
@@ -69,7 +69,7 @@ func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) error {
 	for _, msg := range s.messages {
 		rec := internalToRecord(msg)
 		if err := writeSnapshotFrame(sink, frameMessage, rec); err != nil {
-			sink.Cancel()
+			_ = sink.Cancel()
 			return fmt.Errorf("写入 message 快照帧失败: %w", err)
 		}
 	}
@@ -85,14 +85,14 @@ func (s *fsmSnapshot) Persist(sink raft.SnapshotSink) error {
 				snap.Items = append(snap.Items, item)
 			}
 			if err := writeSnapshotFrame(sink, frameSubState, snap); err != nil {
-				sink.Cancel()
+				_ = sink.Cancel()
 				return fmt.Errorf("写入订阅 %q 状态帧失败: %w", name, err)
 			}
 		}
 	}
 
 	if _, err := sink.Write([]byte{frameEnd}); err != nil {
-		sink.Cancel()
+		_ = sink.Cancel()
 		return err
 	}
 

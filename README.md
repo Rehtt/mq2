@@ -334,7 +334,7 @@ mq/
 make proto
 make fmt
 make vet
-make lint   # gofmt 检查 + go vet
+make lint   # gofmt 检查 + golangci-lint（需安装 v2，用 go1.27 编译）
 make test
 make server
 make example

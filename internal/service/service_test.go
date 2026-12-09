@@ -30,10 +30,10 @@ func newTestClient(t *testing.T, opts ...grpc.ServerOption) (context.Context, pb
 	}
 	t.Cleanup(messageBroker.Close)
 	listener := bufconn.Listen(1 << 20)
-	t.Cleanup(func() { listener.Close() })
+	t.Cleanup(func() { _ = listener.Close() })
 	server := grpc.NewServer(opts...)
 	pb.RegisterMQServiceServer(server, New(messageBroker))
-	go server.Serve(listener)
+	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	conn, err := grpc.NewClient("passthrough:///bufconn",
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -42,7 +42,7 @@ func newTestClient(t *testing.T, opts ...grpc.ServerOption) (context.Context, pb
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
+	t.Cleanup(func() { _ = conn.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx, pb.NewMQServiceClient(conn)

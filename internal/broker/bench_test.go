@@ -18,7 +18,9 @@ func BenchmarkPublishSingle(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		broker.Publish("t", raw)
+		if _, err := broker.Publish("t", raw); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -32,7 +34,9 @@ func BenchmarkPublishBatch100(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		broker.Publish("t", raws)
+		if _, err := broker.Publish("t", raws); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -44,7 +48,10 @@ func BenchmarkPublishParallel(b *testing.B) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			broker.Publish("t", raw)
+			if _, err := broker.Publish("t", raw); err != nil {
+				b.Error(err)
+				return
+			}
 		}
 	})
 }
@@ -59,13 +66,20 @@ func BenchmarkPull(b *testing.B) {
 	for i := range raws {
 		raws[i] = RawMessage{Payload: make([]byte, 64)}
 	}
-	broker.Publish("t", raws)
+	if _, err := broker.Publish("t", raws); err != nil {
+		b.Fatal(err)
+	}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		msgs, _ := broker.Pull("s", 1, 30*time.Second)
+		msgs, err := broker.Pull("s", 1, 30*time.Second)
+		if err != nil {
+			b.Fatal(err)
+		}
 		if len(msgs) > 0 {
-			broker.Acknowledge("s", []string{msgs[0].ID})
+			if err := broker.Acknowledge("s", []string{msgs[0].ID}); err != nil {
+				b.Fatal(err)
+			}
 		}
 	}
 }
@@ -78,10 +92,17 @@ func BenchmarkPublishPullAck(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		broker.Publish("t", []RawMessage{{Payload: make([]byte, 128)}})
-		msgs, _ := broker.Pull("s", 1, 30*time.Second)
+		if _, err := broker.Publish("t", []RawMessage{{Payload: make([]byte, 128)}}); err != nil {
+			b.Fatal(err)
+		}
+		msgs, err := broker.Pull("s", 1, 30*time.Second)
+		if err != nil {
+			b.Fatal(err)
+		}
 		if len(msgs) > 0 {
-			broker.Acknowledge("s", []string{msgs[0].ID})
+			if err := broker.Acknowledge("s", []string{msgs[0].ID}); err != nil {
+				b.Fatal(err)
+			}
 		}
 	}
 }
@@ -90,22 +111,31 @@ func BenchmarkPublishPullAck(b *testing.B) {
 
 func BenchmarkFanOut10Subs(b *testing.B) {
 	broker := benchBroker(b)
-	broker.CreateTopic("fan")
+	if _, err := broker.CreateTopic("fan"); err != nil {
+		b.Fatal(err)
+	}
 	for i := 0; i < 10; i++ {
-		broker.CreateSubscription(fmt.Sprintf("sub-%d", i), "fan", 30*time.Second)
+		if _, err := broker.CreateSubscription(fmt.Sprintf("sub-%d", i), "fan", 30*time.Second); err != nil {
+			b.Fatal(err)
+		}
 	}
 	raw := []RawMessage{{Payload: make([]byte, 128)}}
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		broker.Publish("fan", raw)
+		if _, err := broker.Publish("fan", raw); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
 // ─── Benchmark: Store ───────────────────────────────────────────────────────
 
 func BenchmarkStoreAndGet(b *testing.B) {
-	store, _ := NewMessageStore(StoreConfig{})
+	store, err := NewMessageStore(StoreConfig{})
+	if err != nil {
+		b.Fatal(err)
+	}
 	defer store.Close()
 
 	msg := &InternalMessage{
@@ -121,7 +151,10 @@ func BenchmarkStoreAndGet(b *testing.B) {
 }
 
 func BenchmarkStoreParallel(b *testing.B) {
-	store, _ := NewMessageStore(StoreConfig{})
+	store, err := NewMessageStore(StoreConfig{})
+	if err != nil {
+		b.Fatal(err)
+	}
 	defer store.Close()
 
 	b.ResetTimer()
@@ -209,8 +242,13 @@ func BenchmarkStorePersistLoad(b *testing.B) {
 
 func BenchmarkDispatchBatch(b *testing.B) {
 	broker := benchBroker(b)
-	broker.CreateTopic("dispatch")
-	sub, _ := broker.CreateSubscription("dispatch-sub", "dispatch", 30*time.Second)
+	if _, err := broker.CreateTopic("dispatch"); err != nil {
+		b.Fatal(err)
+	}
+	sub, err := broker.CreateSubscription("dispatch-sub", "dispatch", 30*time.Second)
+	if err != nil {
+		b.Fatal(err)
+	}
 
 	const numConsumers = 4
 	consumers := make([]struct {
@@ -241,7 +279,9 @@ func BenchmarkDispatchBatch(b *testing.B) {
 	b.ResetTimer()
 	payload := make([]byte, 64)
 	for i := 0; i < b.N; i++ {
-		broker.Publish("dispatch", []RawMessage{{Payload: payload}})
+		if _, err := broker.Publish("dispatch", []RawMessage{{Payload: payload}}); err != nil {
+			b.Fatal(err)
+		}
 	}
 
 	for consumed.Load() < int64(b.N) {
@@ -273,8 +313,12 @@ func TestStressHighThroughput(t *testing.T) {
 	}
 	defer broker.Close()
 
-	broker.CreateTopic("stress")
-	broker.CreateSubscription("stress-sub", "stress", 30*time.Second)
+	if _, err := broker.CreateTopic("stress"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.CreateSubscription("stress-sub", "stress", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		producers   = 10
@@ -296,7 +340,10 @@ func TestStressHighThroughput(t *testing.T) {
 			defer pubWg.Done()
 			payload := make([]byte, 256)
 			for i := 0; i < msgsPerProd; i++ {
-				broker.Publish("stress", []RawMessage{{Payload: payload, Key: fmt.Sprintf("p%d", p)}})
+				if _, err := broker.Publish("stress", []RawMessage{{Payload: payload, Key: fmt.Sprintf("p%d", p)}}); err != nil {
+					t.Error(err)
+					return
+				}
 				published.Add(1)
 			}
 		}(p)
@@ -317,8 +364,12 @@ func TestStressHighThroughput(t *testing.T) {
 	for c := 0; c < consumers; c++ {
 		go func() {
 			defer conWg.Done()
-			for {
-				msgs, _ := broker.Pull("stress-sub", pullBatch, 30*time.Second)
+			for !t.Failed() {
+				msgs, err := broker.Pull("stress-sub", pullBatch, 30*time.Second)
+				if err != nil {
+					t.Error(err)
+					return
+				}
 				if len(msgs) == 0 {
 					if consumed.Load() >= totalMsgs {
 						return
@@ -330,7 +381,10 @@ func TestStressHighThroughput(t *testing.T) {
 				for i, m := range msgs {
 					ids[i] = m.ID
 				}
-				broker.Acknowledge("stress-sub", ids)
+				if err := broker.Acknowledge("stress-sub", ids); err != nil {
+					t.Error(err)
+					return
+				}
 				consumed.Add(int64(len(msgs)))
 			}
 		}()
@@ -366,9 +420,13 @@ func TestStressManySubscriptions(t *testing.T) {
 		pullBatch = 50
 	)
 
-	broker.CreateTopic("fan-stress")
+	if _, err := broker.CreateTopic("fan-stress"); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < numSubs; i++ {
-		broker.CreateSubscription(fmt.Sprintf("fan-sub-%d", i), "fan-stress", 30*time.Second)
+		if _, err := broker.CreateSubscription(fmt.Sprintf("fan-sub-%d", i), "fan-stress", 30*time.Second); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	start := time.Now()
@@ -377,7 +435,9 @@ func TestStressManySubscriptions(t *testing.T) {
 	for i := range raws {
 		raws[i] = RawMessage{Payload: payload}
 	}
-	broker.Publish("fan-stress", raws)
+	if _, err := broker.Publish("fan-stress", raws); err != nil {
+		t.Fatal(err)
+	}
 	pubDur := time.Since(start)
 	t.Logf("发布 %d 条到 %d 个订阅, 耗时 %v", numMsgs, numSubs, pubDur)
 
@@ -391,7 +451,11 @@ func TestStressManySubscriptions(t *testing.T) {
 			subName := fmt.Sprintf("fan-sub-%d", i)
 			pulled := 0
 			for pulled < numMsgs {
-				msgs, _ := broker.Pull(subName, pullBatch, 30*time.Second)
+				msgs, err := broker.Pull(subName, pullBatch, 30*time.Second)
+				if err != nil {
+					t.Error(err)
+					return
+				}
 				if len(msgs) == 0 {
 					runtime.Gosched()
 					continue
@@ -400,7 +464,10 @@ func TestStressManySubscriptions(t *testing.T) {
 				for j, m := range msgs {
 					ids[j] = m.ID
 				}
-				broker.Acknowledge(subName, ids)
+				if err := broker.Acknowledge(subName, ids); err != nil {
+					t.Error(err)
+					return
+				}
 				pulled += len(msgs)
 				total.Add(int64(len(msgs)))
 			}
@@ -429,8 +496,12 @@ func TestStressMemoryBudget(t *testing.T) {
 	}
 	defer broker.Close()
 
-	broker.CreateTopic("budget-stress")
-	broker.CreateSubscription("budget-sub", "budget-stress", 30*time.Second)
+	if _, err := broker.CreateTopic("budget-stress"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.CreateSubscription("budget-sub", "budget-stress", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		numMsgs   = 10000
@@ -439,9 +510,11 @@ func TestStressMemoryBudget(t *testing.T) {
 
 	start := time.Now()
 	for i := 0; i < numMsgs; i++ {
-		broker.Publish("budget-stress", []RawMessage{
+		if _, err := broker.Publish("budget-stress", []RawMessage{
 			{Payload: make([]byte, 128)},
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pubDur := time.Since(start)
 	t.Logf("发布 %d 条 (128B payload, 64KB budget), 耗时 %v", numMsgs, pubDur)
@@ -450,7 +523,10 @@ func TestStressMemoryBudget(t *testing.T) {
 	conStart := time.Now()
 	stall := 0
 	for consumed < numMsgs {
-		msgs, _ := broker.Pull("budget-sub", pullBatch, 30*time.Second)
+		msgs, err := broker.Pull("budget-sub", pullBatch, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(msgs) == 0 {
 			stall++
 			if stall > 100 {
@@ -466,7 +542,9 @@ func TestStressMemoryBudget(t *testing.T) {
 		for i, m := range msgs {
 			ids[i] = m.ID
 		}
-		broker.Acknowledge("budget-sub", ids)
+		if err := broker.Acknowledge("budget-sub", ids); err != nil {
+			t.Fatal(err)
+		}
 		consumed += len(msgs)
 	}
 	conDur := time.Since(conStart)
@@ -490,8 +568,13 @@ func TestStressPushMode(t *testing.T) {
 	}
 	defer broker.Close()
 
-	broker.CreateTopic("push")
-	sub, _ := broker.CreateSubscription("push-sub", "push", 30*time.Second)
+	if _, err := broker.CreateTopic("push"); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := broker.CreateSubscription("push-sub", "push", 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		numConsumers = 5
@@ -532,7 +615,9 @@ func TestStressPushMode(t *testing.T) {
 	start := time.Now()
 	payload := make([]byte, 64)
 	for i := 0; i < numMsgs; i++ {
-		broker.Publish("push", []RawMessage{{Payload: payload}})
+		if _, err := broker.Publish("push", []RawMessage{{Payload: payload}}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	pubDur := time.Since(start)
 	t.Logf("发布 %d 条, 耗时 %v", numMsgs, pubDur)
@@ -573,21 +658,30 @@ func TestStressDelayedMessages(t *testing.T) {
 	}
 	defer broker.Close()
 
-	broker.CreateTopic("delay-stress")
-	broker.CreateSubscription("delay-sub", "delay-stress", 30*time.Second)
+	if _, err := broker.CreateTopic("delay-stress"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.CreateSubscription("delay-sub", "delay-stress", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
 
 	const numMsgs = 500
 
 	start := time.Now()
 	for i := 0; i < numMsgs; i++ {
-		broker.Publish("delay-stress", []RawMessage{
+		if _, err := broker.Publish("delay-stress", []RawMessage{
 			{Payload: make([]byte, 64), DelaySeconds: 1},
-		})
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Logf("发布 %d 条延迟消息, 耗时 %v", numMsgs, time.Since(start))
 
 	// 立刻拉不到
-	msgs, _ := broker.Pull("delay-sub", numMsgs, 30*time.Second)
+	msgs, err := broker.Pull("delay-sub", numMsgs, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 0 {
 		t.Errorf("延迟消息刚发就拉到 %d 条", len(msgs))
 	}
@@ -597,7 +691,10 @@ func TestStressDelayedMessages(t *testing.T) {
 
 	consumed := 0
 	for consumed < numMsgs {
-		msgs, _ := broker.Pull("delay-sub", 100, 30*time.Second)
+		msgs, err := broker.Pull("delay-sub", 100, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(msgs) == 0 {
 			time.Sleep(100 * time.Millisecond)
 			continue
@@ -606,7 +703,9 @@ func TestStressDelayedMessages(t *testing.T) {
 		for i, m := range msgs {
 			ids[i] = m.ID
 		}
-		broker.Acknowledge("delay-sub", ids)
+		if err := broker.Acknowledge("delay-sub", ids); err != nil {
+			t.Fatal(err)
+		}
 		consumed += len(msgs)
 	}
 	t.Logf("延迟消息消费完成: %d 条, 总耗时 %v", consumed, time.Since(start))
@@ -667,8 +766,12 @@ func TestStressConcurrentPublishPull(t *testing.T) {
 	}
 	defer broker.Close()
 
-	broker.CreateTopic("concurrent")
-	broker.CreateSubscription("concurrent-sub", "concurrent", 30*time.Second)
+	if _, err := broker.CreateTopic("concurrent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := broker.CreateSubscription("concurrent-sub", "concurrent", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
 
 	const (
 		producers   = 5
@@ -693,7 +796,10 @@ func TestStressConcurrentPublishPull(t *testing.T) {
 			defer pubWg.Done()
 			payload := make([]byte, 128)
 			for i := 0; i < msgsPerProd; i++ {
-				broker.Publish("concurrent", []RawMessage{{Payload: payload}})
+				if _, err := broker.Publish("concurrent", []RawMessage{{Payload: payload}}); err != nil {
+					t.Error(err)
+					return
+				}
 				published.Add(1)
 			}
 		}()
@@ -711,7 +817,11 @@ func TestStressConcurrentPublishPull(t *testing.T) {
 					return
 				default:
 				}
-				msgs, _ := broker.Pull("concurrent-sub", pullBatch, 30*time.Second)
+				msgs, err := broker.Pull("concurrent-sub", pullBatch, 30*time.Second)
+				if err != nil {
+					t.Error(err)
+					return
+				}
 				if len(msgs) == 0 {
 					runtime.Gosched()
 					continue
@@ -720,7 +830,10 @@ func TestStressConcurrentPublishPull(t *testing.T) {
 				for i, m := range msgs {
 					ids[i] = m.ID
 				}
-				broker.Acknowledge("concurrent-sub", ids)
+				if err := broker.Acknowledge("concurrent-sub", ids); err != nil {
+					t.Error(err)
+					return
+				}
 				consumed.Add(int64(len(msgs)))
 			}
 		}()
@@ -738,6 +851,11 @@ func TestStressConcurrentPublishPull(t *testing.T) {
 			conWg.Wait()
 			t.Fatalf("消费超时: 发布 %d, 消费 %d", published.Load(), consumed.Load())
 		default:
+			if t.Failed() {
+				close(ctx)
+				conWg.Wait()
+				return
+			}
 			if consumed.Load() >= totalMsgs {
 				close(ctx)
 				conWg.Wait()
@@ -763,6 +881,10 @@ func benchBroker(b *testing.B) *Broker {
 
 func setupBenchTopicSub(b *testing.B, broker *Broker, topic, sub string) {
 	b.Helper()
-	broker.CreateTopic(topic)
-	broker.CreateSubscription(sub, topic, 30*time.Second)
+	if _, err := broker.CreateTopic(topic); err != nil {
+		b.Fatal(err)
+	}
+	if _, err := broker.CreateSubscription(sub, topic, 30*time.Second); err != nil {
+		b.Fatal(err)
+	}
 }

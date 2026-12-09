@@ -19,16 +19,6 @@ func newTestBroker(t *testing.T) *Broker {
 	return b
 }
 
-func newTestBrokerWithBudget(t *testing.T, limit int64) *Broker {
-	t.Helper()
-	b, err := New(StoreConfig{}, limit)
-	if err != nil {
-		t.Fatalf("创建 broker 失败: %v", err)
-	}
-	t.Cleanup(func() { b.Close() })
-	return b
-}
-
 func setupTopicAndSub(t *testing.T, b *Broker, topic, sub string) {
 	t.Helper()
 	if _, err := b.CreateTopic(topic); err != nil {
@@ -279,8 +269,13 @@ func TestAcknowledge(t *testing.T) {
 	b := newTestBroker(t)
 	setupTopicAndSub(t, b, "t", "s")
 
-	b.Publish("t", []RawMessage{{Payload: []byte("ack-me")}})
-	msgs, _ := b.Pull("s", 10, 5*time.Second)
+	if _, err := b.Publish("t", []RawMessage{{Payload: []byte("ack-me")}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := b.Pull("s", 10, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 1 {
 		t.Fatalf("got %d msgs, want 1", len(msgs))
 	}
@@ -290,7 +285,10 @@ func TestAcknowledge(t *testing.T) {
 	}
 
 	// ack 完以后，再 pull 应该拿不到了
-	msgs2, _ := b.Pull("s", 10, 0)
+	msgs2, err := b.Pull("s", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs2) != 0 {
 		t.Errorf("ack 之后不应该再拉到消息，实际拉到 %d 条", len(msgs2))
 	}
@@ -306,8 +304,13 @@ func TestRedeliverAfterAckDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b.Publish("t", []RawMessage{{Payload: []byte("redeliver-me")}})
-	msgs, _ := b.Pull("s", 10, 500*time.Millisecond)
+	if _, err := b.Publish("t", []RawMessage{{Payload: []byte("redeliver-me")}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := b.Pull("s", 10, 500*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 1 {
 		t.Fatalf("got %d msgs, want 1", len(msgs))
 	}
@@ -315,7 +318,10 @@ func TestRedeliverAfterAckDeadline(t *testing.T) {
 	// 等过期后消息会被重投
 	time.Sleep(1200 * time.Millisecond)
 
-	msgs2, _ := b.Pull("s", 10, 5*time.Second)
+	msgs2, err := b.Pull("s", 10, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs2) != 1 {
 		t.Fatalf("超时后应该重投 1 条消息，实际拿到 %d 条", len(msgs2))
 	}
@@ -338,8 +344,13 @@ func TestModifyAckDeadlineExtend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	b.Publish("t", []RawMessage{{Payload: []byte("extend-me")}})
-	msgs, _ := b.Pull("s", 10, 500*time.Millisecond)
+	if _, err := b.Publish("t", []RawMessage{{Payload: []byte("extend-me")}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := b.Pull("s", 10, 500*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 1 {
 		t.Fatal("expected 1 msg")
 	}
@@ -351,21 +362,31 @@ func TestModifyAckDeadlineExtend(t *testing.T) {
 
 	// 1 秒后应该还没重投
 	time.Sleep(1 * time.Second)
-	msgs2, _ := b.Pull("s", 10, 0)
+	msgs2, err := b.Pull("s", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs2) != 0 {
 		t.Error("续期后不应该这么快重投")
 	}
 
 	// ack 掉
-	b.Acknowledge("s", []string{msgs[0].ID})
+	if err := b.Acknowledge("s", []string{msgs[0].ID}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestModifyAckDeadlineNack(t *testing.T) {
 	b := newTestBroker(t)
 	setupTopicAndSub(t, b, "t", "s")
 
-	b.Publish("t", []RawMessage{{Payload: []byte("nack-me")}})
-	msgs, _ := b.Pull("s", 10, 30*time.Second)
+	if _, err := b.Publish("t", []RawMessage{{Payload: []byte("nack-me")}}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := b.Pull("s", 10, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 1 {
 		t.Fatal("expected 1 msg")
 	}
@@ -375,7 +396,10 @@ func TestModifyAckDeadlineNack(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	msgs2, _ := b.Pull("s", 10, 30*time.Second)
+	msgs2, err := b.Pull("s", 10, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs2) != 1 {
 		t.Fatal("nack 后应该立刻可以再拉到消息")
 	}
@@ -387,12 +411,17 @@ func TestDelayedMessage(t *testing.T) {
 	b := newTestBroker(t)
 	setupTopicAndSub(t, b, "t", "s")
 
-	b.Publish("t", []RawMessage{
+	if _, err := b.Publish("t", []RawMessage{
 		{Payload: []byte("delayed"), DelaySeconds: 1},
-	})
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	// 刚发的时候拉不到
-	msgs, _ := b.Pull("s", 10, 0)
+	msgs, err := b.Pull("s", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 0 {
 		t.Error("延迟消息不应该立刻可拉取")
 	}
@@ -400,7 +429,10 @@ func TestDelayedMessage(t *testing.T) {
 	// 等延迟过去
 	time.Sleep(1500 * time.Millisecond)
 
-	msgs, _ = b.Pull("s", 10, 0)
+	msgs, err = b.Pull("s", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 1 {
 		t.Fatalf("延迟过后应该拉到 1 条消息, 实际 %d", len(msgs))
 	}
@@ -415,7 +447,10 @@ func TestGetMessage(t *testing.T) {
 	b := newTestBroker(t)
 	setupTopicAndSub(t, b, "t", "s")
 
-	ids, _ := b.Publish("t", []RawMessage{{Payload: []byte("lookup")}})
+	ids, err := b.Publish("t", []RawMessage{{Payload: []byte("lookup")}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	msg, ok := b.GetMessage(ids[0])
 	if !ok {
 		t.Fatal("should find message by ID")
@@ -438,10 +473,15 @@ func TestMessageKeyAndTag(t *testing.T) {
 	b := newTestBroker(t)
 	setupTopicAndSub(t, b, "t", "s")
 
-	b.Publish("t", []RawMessage{
+	if _, err := b.Publish("t", []RawMessage{
 		{Payload: []byte("x"), Key: "order-123", Tag: "payment"},
-	})
-	msgs, _ := b.Pull("s", 10, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := b.Pull("s", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(msgs) != 1 {
 		t.Fatal("expected 1 msg")
 	}
@@ -468,9 +508,12 @@ func TestConcurrentPublish(t *testing.T) {
 		go func(g int) {
 			defer wg.Done()
 			for i := 0; i < msgsPerGoroutine; i++ {
-				b.Publish("t", []RawMessage{
+				if _, err := b.Publish("t", []RawMessage{
 					{Payload: []byte(fmt.Sprintf("g%d-m%d", g, i))},
-				})
+				}); err != nil {
+					t.Error(err)
+					return
+				}
 			}
 		}(g)
 	}
@@ -479,7 +522,10 @@ func TestConcurrentPublish(t *testing.T) {
 	total := goroutines * msgsPerGoroutine
 	var pulled []*InternalMessage
 	for {
-		msgs, _ := b.Pull("s", 1000, 30*time.Second)
+		msgs, err := b.Pull("s", 1000, 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(msgs) == 0 {
 			break
 		}
@@ -499,8 +545,14 @@ func TestConcurrentCreateDelete(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			name := fmt.Sprintf("topic-%d", i)
-			b.CreateTopic(name)
-			b.DeleteTopic(name)
+			if _, err := b.CreateTopic(name); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := b.DeleteTopic(name); err != nil {
+				t.Error(err)
+				return
+			}
 		}(i)
 	}
 	wg.Wait()
@@ -517,7 +569,9 @@ func TestStoreStats(t *testing.T) {
 		t.Errorf("空 store: count=%d, bytes=%d", count, bytes)
 	}
 
-	b.Publish("t", []RawMessage{{Payload: []byte("stats")}})
+	if _, err := b.Publish("t", []RawMessage{{Payload: []byte("stats")}}); err != nil {
+		t.Fatal(err)
+	}
 	count, bytes = b.StoreStats()
 	if count != 1 {
 		t.Errorf("发 1 条后 count=%d", count)

@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/hashicorp/raft"
 	raftboltdb "github.com/hashicorp/raft-boltdb/v2"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -352,10 +351,4 @@ func (s *Shard) Close() error {
 	s.logStore.Close()
 	s.stableStore.Close()
 	return nil
-}
-
-// ─── Raft 命令序列化辅助（供外部直接构造命令） ─────────────────────────────────
-
-func marshalPayload(msg proto.Message) ([]byte, error) {
-	return proto.Marshal(msg)
 }

@@ -27,10 +27,10 @@ func newTestClient(t *testing.T, opts ...grpc.ServerOption) (context.Context, *C
 	}
 	t.Cleanup(messageBroker.Close)
 	listener := bufconn.Listen(1 << 20)
-	t.Cleanup(func() { listener.Close() })
+	t.Cleanup(func() { _ = listener.Close() })
 	server := grpc.NewServer(opts...)
 	pb.RegisterMQServiceServer(server, service.New(messageBroker))
-	go server.Serve(listener)
+	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	client, err := New("passthrough:///bufnet", WithDialOptions(
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }),
@@ -39,7 +39,7 @@ func newTestClient(t *testing.T, opts ...grpc.ServerOption) (context.Context, *C
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { client.Close() })
+	t.Cleanup(func() { _ = client.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
 	return ctx, client

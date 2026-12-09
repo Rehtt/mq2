@@ -13,10 +13,11 @@
 
 ## 命令
 - `make test`：`go test -v -race ./...`
-- `make lint`：gofmt 检查 + `go vet ./...`
+- `make lint`：gofmt 检查 + golangci-lint
 - `make proto` / `make proto-internal` / `make proto-cluster`：重新生成 protobuf 代码
 
 沙箱里如果 go 命令写不了默认缓存目录，用 `GOCACHE=$PWD/.cache/go-build` 前缀运行。
+沙箱里运行 golangci-lint 或 `make lint` 时，再加上 `GOLANGCI_LINT_CACHE=$PWD/.cache/golangci-lint`。
 
 ## 约定
 - 注释、日志、错误信息使用中文，和现有代码保持一致。
