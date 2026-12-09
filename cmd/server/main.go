@@ -1,12 +1,13 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net"
-	"os"
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	pb "github.com/Rehtt/mq2/api/mq"
 	"github.com/Rehtt/mq2/config"
@@ -14,6 +15,7 @@ import (
 	"github.com/Rehtt/mq2/internal/cluster"
 	"github.com/Rehtt/mq2/internal/service"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/reflection"
 )
 
@@ -39,12 +41,15 @@ func main() {
 		log.Fatalf("监听 %s 失败: %v", cfg.Address(), err)
 	}
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	if cfg.ClusterEnabled() && cfg.Seed != "" && !cfg.Bootstrap {
+		go joinSeed(ctx, cfg)
+	}
 
 	go func() {
-		sig := <-sigCh
-		log.Printf("收到信号 %v，开始优雅退出", sig)
+		<-ctx.Done()
+		log.Println("收到退出信号，开始优雅退出")
 		grpcServer.GracefulStop()
 	}()
 
@@ -53,6 +58,32 @@ func main() {
 		log.Fatalf("gRPC 服务异常退出: %v", err)
 	}
 	log.Println("服务已退出")
+}
+
+func joinSeed(ctx context.Context, cfg *config.Config) {
+	req := &pb.JoinRequest{NodeId: cfg.NodeID, RaftAddr: cfg.RaftAddr, GrpcAddr: cfg.Address()}
+	for delay := time.Second; ctx.Err() == nil; delay = min(2*delay, 30*time.Second) {
+		conn, err := grpc.NewClient(cfg.Seed, grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err == nil {
+			attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
+			_, err = pb.NewMQServiceClient(conn).Join(attempt, req)
+			cancel()
+			_ = conn.Close()
+		}
+		if err == nil {
+			log.Printf("节点 %s 已通过 %s 加入集群", cfg.NodeID, cfg.Seed)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		log.Printf("向 %s 发送 Join 失败，%s 后重试: %v", cfg.Seed, delay, err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
 }
 
 func startStandalone(cfg *config.Config) (*service.Service, func()) {
@@ -88,6 +119,9 @@ func startStandalone(cfg *config.Config) (*service.Service, func()) {
 }
 
 func startCluster(cfg *config.Config) (*service.Service, func()) {
+	if cfg.Host == "" || cfg.Host == "0.0.0.0" {
+		log.Printf("警告：当前 grpc_addr 为 %s，请通过 --host 配置其他节点可达的地址", cfg.Address())
+	}
 	peers := parsePeers(cfg.JoinAddrs)
 
 	node, err := cluster.NewNode(cluster.NodeConfig{

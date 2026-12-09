@@ -62,6 +62,17 @@ func (f *GRPCForwarder) getClient(addr string) (pb.MQServiceClient, error) {
 	return pb.NewMQServiceClient(conn), nil
 }
 
+func (f *GRPCForwarder) ForwardJoin(ctx context.Context, addr string, req *pb.JoinRequest) error {
+	client, err := f.getClient(addr)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := forwardCtx(ctx)
+	defer cancel()
+	_, err = client.Join(ctx, req)
+	return err
+}
+
 func (f *GRPCForwarder) ForwardPublish(ctx context.Context, addr string, topicName string, msgs []broker.RawMessage) ([]string, error) {
 	client, err := f.getClient(addr)
 	if err != nil {

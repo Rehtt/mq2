@@ -20,6 +20,7 @@ import (
 const _ = grpc.SupportPackageIsVersion7
 
 const (
+	MQService_Join_FullMethodName               = "/mq.MQService/Join"
 	MQService_CreateTopic_FullMethodName        = "/mq.MQService/CreateTopic"
 	MQService_DeleteTopic_FullMethodName        = "/mq.MQService/DeleteTopic"
 	MQService_ListTopics_FullMethodName         = "/mq.MQService/ListTopics"
@@ -37,6 +38,7 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type MQServiceClient interface {
+	Join(ctx context.Context, in *JoinRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	CreateTopic(ctx context.Context, in *CreateTopicRequest, opts ...grpc.CallOption) (*CreateTopicResponse, error)
 	DeleteTopic(ctx context.Context, in *DeleteTopicRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	ListTopics(ctx context.Context, in *ListTopicsRequest, opts ...grpc.CallOption) (*ListTopicsResponse, error)
@@ -62,6 +64,15 @@ type mQServiceClient struct {
 
 func NewMQServiceClient(cc grpc.ClientConnInterface) MQServiceClient {
 	return &mQServiceClient{cc}
+}
+
+func (c *mQServiceClient) Join(ctx context.Context, in *JoinRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, MQService_Join_FullMethodName, in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *mQServiceClient) CreateTopic(ctx context.Context, in *CreateTopicRequest, opts ...grpc.CallOption) (*CreateTopicResponse, error) {
@@ -190,6 +201,7 @@ func (c *mQServiceClient) GetMessage(ctx context.Context, in *GetMessageRequest,
 // All implementations must embed UnimplementedMQServiceServer
 // for forward compatibility
 type MQServiceServer interface {
+	Join(context.Context, *JoinRequest) (*emptypb.Empty, error)
 	CreateTopic(context.Context, *CreateTopicRequest) (*CreateTopicResponse, error)
 	DeleteTopic(context.Context, *DeleteTopicRequest) (*emptypb.Empty, error)
 	ListTopics(context.Context, *ListTopicsRequest) (*ListTopicsResponse, error)
@@ -214,6 +226,9 @@ type MQServiceServer interface {
 type UnimplementedMQServiceServer struct {
 }
 
+func (UnimplementedMQServiceServer) Join(context.Context, *JoinRequest) (*emptypb.Empty, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Join not implemented")
+}
 func (UnimplementedMQServiceServer) CreateTopic(context.Context, *CreateTopicRequest) (*CreateTopicResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method CreateTopic not implemented")
 }
@@ -258,6 +273,24 @@ type UnsafeMQServiceServer interface {
 
 func RegisterMQServiceServer(s grpc.ServiceRegistrar, srv MQServiceServer) {
 	s.RegisterService(&MQService_ServiceDesc, srv)
+}
+
+func _MQService_Join_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(JoinRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MQServiceServer).Join(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: MQService_Join_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MQServiceServer).Join(ctx, req.(*JoinRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _MQService_CreateTopic_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
@@ -468,6 +501,10 @@ var MQService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "mq.MQService",
 	HandlerType: (*MQServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "Join",
+			Handler:    _MQService_Join_Handler,
+		},
 		{
 			MethodName: "CreateTopic",
 			Handler:    _MQService_CreateTopic_Handler,

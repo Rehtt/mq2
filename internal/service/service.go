@@ -56,6 +56,23 @@ func toStatus(err error) error {
 	return status.Error(code, err.Error())
 }
 
+func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*emptypb.Empty, error) {
+	if req.GetNodeId() == "" || req.GetRaftAddr() == "" || req.GetGrpcAddr() == "" {
+		return nil, status.Error(codes.InvalidArgument, "node_id、raft_addr 和 grpc_addr 均不能为空")
+	}
+	if !s.isCluster() {
+		return nil, status.Error(codes.FailedPrecondition, "只有集群模式支持 Join")
+	}
+	ids := make([]int, len(req.ShardIds))
+	for index, id := range req.ShardIds {
+		ids[index] = int(id)
+	}
+	if err := s.node.Join(ctx, req.NodeId, req.RaftAddr, req.GrpcAddr, ids); err != nil {
+		return nil, toStatus(err)
+	}
+	return &emptypb.Empty{}, nil
+}
+
 // ─── Topic ──────────────────────────────────────────────────────────────────
 
 func (s *Service) CreateTopic(ctx context.Context, req *pb.CreateTopicRequest) (*pb.CreateTopicResponse, error) {

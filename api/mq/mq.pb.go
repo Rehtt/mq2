@@ -1152,6 +1152,74 @@ func (x *GetMessageResponse) GetMessage() *Message {
 	return nil
 }
 
+type JoinRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	RaftAddr      string                 `protobuf:"bytes,2,opt,name=raft_addr,json=raftAddr,proto3" json:"raft_addr,omitempty"` // Raft 基础地址，各分片的地址由它推导。
+	GrpcAddr      string                 `protobuf:"bytes,3,opt,name=grpc_addr,json=grpcAddr,proto3" json:"grpc_addr,omitempty"`
+	ShardIds      []int32                `protobuf:"varint,4,rep,packed,name=shard_ids,json=shardIds,proto3" json:"shard_ids,omitempty"` // 为空表示全部分片；转发时只填目标分片。
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *JoinRequest) Reset() {
+	*x = JoinRequest{}
+	mi := &file_proto_mq_mq_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JoinRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JoinRequest) ProtoMessage() {}
+
+func (x *JoinRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_mq_mq_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JoinRequest.ProtoReflect.Descriptor instead.
+func (*JoinRequest) Descriptor() ([]byte, []int) {
+	return file_proto_mq_mq_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *JoinRequest) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *JoinRequest) GetRaftAddr() string {
+	if x != nil {
+		return x.RaftAddr
+	}
+	return ""
+}
+
+func (x *JoinRequest) GetGrpcAddr() string {
+	if x != nil {
+		return x.GrpcAddr
+	}
+	return ""
+}
+
+func (x *JoinRequest) GetShardIds() []int32 {
+	if x != nil {
+		return x.ShardIds
+	}
+	return nil
+}
+
 var File_proto_mq_mq_proto protoreflect.FileDescriptor
 
 const file_proto_mq_mq_proto_rawDesc = "" +
@@ -1240,8 +1308,14 @@ const file_proto_mq_mq_proto_rawDesc = "" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\";\n" +
 	"\x12GetMessageResponse\x12%\n" +
-	"\amessage\x18\x01 \x01(\v2\v.mq.MessageR\amessage2\xc1\x05\n" +
-	"\tMQService\x12>\n" +
+	"\amessage\x18\x01 \x01(\v2\v.mq.MessageR\amessage\"}\n" +
+	"\vJoinRequest\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1b\n" +
+	"\traft_addr\x18\x02 \x01(\tR\braftAddr\x12\x1b\n" +
+	"\tgrpc_addr\x18\x03 \x01(\tR\bgrpcAddr\x12\x1b\n" +
+	"\tshard_ids\x18\x04 \x03(\x05R\bshardIds2\xf2\x05\n" +
+	"\tMQService\x12/\n" +
+	"\x04Join\x12\x0f.mq.JoinRequest\x1a\x16.google.protobuf.Empty\x12>\n" +
 	"\vCreateTopic\x12\x16.mq.CreateTopicRequest\x1a\x17.mq.CreateTopicResponse\x12=\n" +
 	"\vDeleteTopic\x12\x16.mq.DeleteTopicRequest\x1a\x16.google.protobuf.Empty\x12;\n" +
 	"\n" +
@@ -1268,7 +1342,7 @@ func file_proto_mq_mq_proto_rawDescGZIP() []byte {
 	return file_proto_mq_mq_proto_rawDescData
 }
 
-var file_proto_mq_mq_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_proto_mq_mq_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_proto_mq_mq_proto_goTypes = []any{
 	(*Message)(nil),                    // 0: mq.Message
 	(*TopicInfo)(nil),                  // 1: mq.TopicInfo
@@ -1291,48 +1365,51 @@ var file_proto_mq_mq_proto_goTypes = []any{
 	(*ModifyAckDeadlineRequest)(nil),   // 18: mq.ModifyAckDeadlineRequest
 	(*GetMessageRequest)(nil),          // 19: mq.GetMessageRequest
 	(*GetMessageResponse)(nil),         // 20: mq.GetMessageResponse
-	nil,                                // 21: mq.Message.AttributesEntry
-	nil,                                // 22: mq.MessageData.AttributesEntry
-	(*timestamppb.Timestamp)(nil),      // 23: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),              // 24: google.protobuf.Empty
+	(*JoinRequest)(nil),                // 21: mq.JoinRequest
+	nil,                                // 22: mq.Message.AttributesEntry
+	nil,                                // 23: mq.MessageData.AttributesEntry
+	(*timestamppb.Timestamp)(nil),      // 24: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),              // 25: google.protobuf.Empty
 }
 var file_proto_mq_mq_proto_depIdxs = []int32{
-	21, // 0: mq.Message.attributes:type_name -> mq.Message.AttributesEntry
-	23, // 1: mq.Message.publish_time:type_name -> google.protobuf.Timestamp
-	23, // 2: mq.Message.deliver_after:type_name -> google.protobuf.Timestamp
-	23, // 3: mq.TopicInfo.created_at:type_name -> google.protobuf.Timestamp
-	23, // 4: mq.SubscriptionInfo.created_at:type_name -> google.protobuf.Timestamp
+	22, // 0: mq.Message.attributes:type_name -> mq.Message.AttributesEntry
+	24, // 1: mq.Message.publish_time:type_name -> google.protobuf.Timestamp
+	24, // 2: mq.Message.deliver_after:type_name -> google.protobuf.Timestamp
+	24, // 3: mq.TopicInfo.created_at:type_name -> google.protobuf.Timestamp
+	24, // 4: mq.SubscriptionInfo.created_at:type_name -> google.protobuf.Timestamp
 	1,  // 5: mq.CreateTopicResponse.topic:type_name -> mq.TopicInfo
 	1,  // 6: mq.ListTopicsResponse.topics:type_name -> mq.TopicInfo
 	2,  // 7: mq.CreateSubscriptionResponse.subscription:type_name -> mq.SubscriptionInfo
 	12, // 8: mq.PublishRequest.messages:type_name -> mq.MessageData
-	22, // 9: mq.MessageData.attributes:type_name -> mq.MessageData.AttributesEntry
+	23, // 9: mq.MessageData.attributes:type_name -> mq.MessageData.AttributesEntry
 	0,  // 10: mq.PullResponse.messages:type_name -> mq.Message
 	0,  // 11: mq.GetMessageResponse.message:type_name -> mq.Message
-	3,  // 12: mq.MQService.CreateTopic:input_type -> mq.CreateTopicRequest
-	5,  // 13: mq.MQService.DeleteTopic:input_type -> mq.DeleteTopicRequest
-	6,  // 14: mq.MQService.ListTopics:input_type -> mq.ListTopicsRequest
-	8,  // 15: mq.MQService.CreateSubscription:input_type -> mq.CreateSubscriptionRequest
-	10, // 16: mq.MQService.DeleteSubscription:input_type -> mq.DeleteSubscriptionRequest
-	11, // 17: mq.MQService.Publish:input_type -> mq.PublishRequest
-	14, // 18: mq.MQService.Subscribe:input_type -> mq.SubscribeRequest
-	15, // 19: mq.MQService.Pull:input_type -> mq.PullRequest
-	17, // 20: mq.MQService.Acknowledge:input_type -> mq.AcknowledgeRequest
-	18, // 21: mq.MQService.ModifyAckDeadline:input_type -> mq.ModifyAckDeadlineRequest
-	19, // 22: mq.MQService.GetMessage:input_type -> mq.GetMessageRequest
-	4,  // 23: mq.MQService.CreateTopic:output_type -> mq.CreateTopicResponse
-	24, // 24: mq.MQService.DeleteTopic:output_type -> google.protobuf.Empty
-	7,  // 25: mq.MQService.ListTopics:output_type -> mq.ListTopicsResponse
-	9,  // 26: mq.MQService.CreateSubscription:output_type -> mq.CreateSubscriptionResponse
-	24, // 27: mq.MQService.DeleteSubscription:output_type -> google.protobuf.Empty
-	13, // 28: mq.MQService.Publish:output_type -> mq.PublishResponse
-	0,  // 29: mq.MQService.Subscribe:output_type -> mq.Message
-	16, // 30: mq.MQService.Pull:output_type -> mq.PullResponse
-	24, // 31: mq.MQService.Acknowledge:output_type -> google.protobuf.Empty
-	24, // 32: mq.MQService.ModifyAckDeadline:output_type -> google.protobuf.Empty
-	20, // 33: mq.MQService.GetMessage:output_type -> mq.GetMessageResponse
-	23, // [23:34] is the sub-list for method output_type
-	12, // [12:23] is the sub-list for method input_type
+	21, // 12: mq.MQService.Join:input_type -> mq.JoinRequest
+	3,  // 13: mq.MQService.CreateTopic:input_type -> mq.CreateTopicRequest
+	5,  // 14: mq.MQService.DeleteTopic:input_type -> mq.DeleteTopicRequest
+	6,  // 15: mq.MQService.ListTopics:input_type -> mq.ListTopicsRequest
+	8,  // 16: mq.MQService.CreateSubscription:input_type -> mq.CreateSubscriptionRequest
+	10, // 17: mq.MQService.DeleteSubscription:input_type -> mq.DeleteSubscriptionRequest
+	11, // 18: mq.MQService.Publish:input_type -> mq.PublishRequest
+	14, // 19: mq.MQService.Subscribe:input_type -> mq.SubscribeRequest
+	15, // 20: mq.MQService.Pull:input_type -> mq.PullRequest
+	17, // 21: mq.MQService.Acknowledge:input_type -> mq.AcknowledgeRequest
+	18, // 22: mq.MQService.ModifyAckDeadline:input_type -> mq.ModifyAckDeadlineRequest
+	19, // 23: mq.MQService.GetMessage:input_type -> mq.GetMessageRequest
+	25, // 24: mq.MQService.Join:output_type -> google.protobuf.Empty
+	4,  // 25: mq.MQService.CreateTopic:output_type -> mq.CreateTopicResponse
+	25, // 26: mq.MQService.DeleteTopic:output_type -> google.protobuf.Empty
+	7,  // 27: mq.MQService.ListTopics:output_type -> mq.ListTopicsResponse
+	9,  // 28: mq.MQService.CreateSubscription:output_type -> mq.CreateSubscriptionResponse
+	25, // 29: mq.MQService.DeleteSubscription:output_type -> google.protobuf.Empty
+	13, // 30: mq.MQService.Publish:output_type -> mq.PublishResponse
+	0,  // 31: mq.MQService.Subscribe:output_type -> mq.Message
+	16, // 32: mq.MQService.Pull:output_type -> mq.PullResponse
+	25, // 33: mq.MQService.Acknowledge:output_type -> google.protobuf.Empty
+	25, // 34: mq.MQService.ModifyAckDeadline:output_type -> google.protobuf.Empty
+	20, // 35: mq.MQService.GetMessage:output_type -> mq.GetMessageResponse
+	24, // [24:36] is the sub-list for method output_type
+	12, // [12:24] is the sub-list for method input_type
 	12, // [12:12] is the sub-list for extension type_name
 	12, // [12:12] is the sub-list for extension extendee
 	0,  // [0:12] is the sub-list for field type_name
@@ -1349,7 +1426,7 @@ func file_proto_mq_mq_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_mq_mq_proto_rawDesc), len(file_proto_mq_mq_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

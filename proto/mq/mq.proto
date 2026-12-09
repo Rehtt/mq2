@@ -140,7 +140,16 @@ message GetMessageResponse {
 
 // ─── Service ────────────────────────────────────────────────────────────────
 
+message JoinRequest {
+  string node_id = 1;
+  string raft_addr = 2; // Raft 基础地址，各分片的地址由它推导。
+  string grpc_addr = 3;
+  repeated int32 shard_ids = 4; // 为空表示全部分片；转发时只填目标分片。
+}
+
 service MQService {
+  rpc Join(JoinRequest) returns (google.protobuf.Empty);
+
   rpc CreateTopic(CreateTopicRequest) returns (CreateTopicResponse);
   rpc DeleteTopic(DeleteTopicRequest) returns (google.protobuf.Empty);
   rpc ListTopics(ListTopicsRequest) returns (ListTopicsResponse);

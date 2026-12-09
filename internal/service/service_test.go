@@ -48,6 +48,22 @@ func newTestClient(t *testing.T, opts ...grpc.ServerOption) (context.Context, pb
 	return ctx, pb.NewMQServiceClient(conn)
 }
 
+func TestJoinValidation(t *testing.T) {
+	ctx, client := newTestClient(t)
+	for _, tc := range []struct {
+		name string
+		req  *pb.JoinRequest
+		code codes.Code
+	}{
+		{"单机模式", &pb.JoinRequest{NodeId: "new", RaftAddr: "raft", GrpcAddr: "grpc"}, codes.FailedPrecondition},
+		{"缺节点标识", &pb.JoinRequest{RaftAddr: "raft", GrpcAddr: "grpc"}, codes.InvalidArgument},
+		{"缺Raft地址", &pb.JoinRequest{NodeId: "new", GrpcAddr: "grpc"}, codes.InvalidArgument},
+		{"缺gRPC地址", &pb.JoinRequest{NodeId: "new", RaftAddr: "raft"}, codes.InvalidArgument},
+	} {
+		t.Run(tc.name, func(t *testing.T) { _, err := client.Join(ctx, tc.req); requireCode(t, err, tc.code) })
+	}
+}
+
 func requireCode(t *testing.T, err error, want codes.Code) {
 	t.Helper()
 	if got := status.Code(err); got != want {

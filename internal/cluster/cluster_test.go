@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/Rehtt/mq2/api/mq"
 	"github.com/Rehtt/mq2/internal/broker"
 	"github.com/hashicorp/raft"
 	"google.golang.org/grpc/metadata"
@@ -219,6 +220,11 @@ func TestClusterTickFailover(t *testing.T) {
 	if err != nil || len(msgs) != 1 || msgs[0].ID != ids[1] || msgs[0].DeliverCount != 2 {
 		t.Fatalf("应只重投未确认的消息：%v, %v", msgs, err)
 	}
+}
+
+func (f *countingForwarder) ForwardJoin(context.Context, string, *pb.JoinRequest) error {
+	f.calls++
+	return nil
 }
 
 func (f *countingForwarder) ForwardPublish(context.Context, string, string, []broker.RawMessage) ([]string, error) {

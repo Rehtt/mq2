@@ -19,6 +19,7 @@ enum CommandType {
   CMD_PULL                 = 7;
   CMD_MODIFY_ACK_DEADLINE  = 8;
   CMD_TICK                 = 9;
+  CMD_SET_PEER             = 10;
 }
 
 message RaftCommand {
@@ -72,10 +73,16 @@ message TickCmd {
   int64 now_unix_nano = 1;
 }
 
+message SetPeerCmd {
+  string node_id = 1;
+  string grpc_addr = 2;
+}
+
 // ─── 快照帧 ──────────────────────────────────────────────────────────────────
 
 message FSMStateSnap {
   int64 last_tick_unix_nano = 1;
+  map<string, string> peers = 2;
 }
 
 message TopicSnap {

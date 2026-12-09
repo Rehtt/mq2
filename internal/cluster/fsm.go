@@ -18,10 +18,18 @@ type FSM struct {
 	mu       sync.Mutex
 	broker   *broker.Broker
 	lastTick int64
+	peers    map[string]string
 }
 
 func NewFSM(b *broker.Broker) *FSM {
-	return &FSM{broker: b}
+	return &FSM{broker: b, peers: make(map[string]string)}
+}
+
+func (f *FSM) PeerAddr(nodeID string) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	addr, ok := f.peers[nodeID]
+	return addr, ok
 }
 
 func (f *FSM) Broker() *broker.Broker {
@@ -71,9 +79,24 @@ func (f *FSM) Apply(log *raft.Log) interface{} {
 		return f.applyModifyAckDeadline(cmd.Payload)
 	case pb.CommandType_CMD_TICK:
 		return f.applyTick(cmd.Payload)
+	case pb.CommandType_CMD_SET_PEER:
+		return f.applySetPeer(cmd.Payload)
 	default:
 		return fmt.Errorf("未知命令类型: %d", cmd.Type)
 	}
+}
+
+func (f *FSM) applySetPeer(data []byte) error {
+	var cmd pb.SetPeerCmd
+	if err := proto.Unmarshal(data, &cmd); err != nil {
+		return err
+	}
+	if cmd.GrpcAddr == "" {
+		delete(f.peers, cmd.NodeId)
+	} else {
+		f.peers[cmd.NodeId] = cmd.GrpcAddr
+	}
+	return nil
 }
 
 func (f *FSM) applyCreateTopic(data []byte) interface{} {
@@ -186,7 +209,7 @@ func (f *FSM) applyTick(data []byte) error {
 func (f *FSM) Snapshot() (raft.FSMSnapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return newFSMSnapshot(f.broker, f.lastTick), nil
+	return newFSMSnapshot(f.broker, f.lastTick, f.peers), nil
 }
 
 // Restore 实现 raft.FSM.Restore。
@@ -201,7 +224,7 @@ func (f *FSM) Restore(rc io.ReadCloser) error {
 		return fmt.Errorf("恢复时创建 broker 失败: %w", err)
 	}
 
-	lastTick, err := restoreFromSnapshot(rc, newBroker)
+	state, err := restoreFromSnapshot(rc, newBroker)
 	if err != nil {
 		newBroker.Close()
 		return err
@@ -209,7 +232,8 @@ func (f *FSM) Restore(rc io.ReadCloser) error {
 
 	f.broker.Close()
 	f.broker = newBroker
-	f.lastTick = lastTick
+	f.lastTick = state.LastTickUnixNano
+	f.peers = state.Peers
 	return nil
 }
 

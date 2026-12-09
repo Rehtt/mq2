@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	pb "github.com/Rehtt/mq2/api/mq"
 	"github.com/Rehtt/mq2/internal/broker"
 	"github.com/hashicorp/raft"
 )
@@ -67,6 +68,7 @@ type Node struct {
 
 // Forwarder 是节点间请求转发接口。
 type Forwarder interface {
+	ForwardJoin(ctx context.Context, addr string, req *pb.JoinRequest) error
 	ForwardPublish(ctx context.Context, addr string, topicName string, msgs []broker.RawMessage) ([]string, error)
 	ForwardPull(ctx context.Context, addr string, subscription string, maxMessages int, visibilityTimeout time.Duration) ([]*broker.InternalMessage, error)
 	ForwardCreateTopic(ctx context.Context, addr string, name string) error
@@ -89,6 +91,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		scfg := ShardConfig{
 			ID:       i,
 			NodeID:   cfg.NodeID,
+			GRPCAddr: cfg.GRPCAddr,
 			RaftAddr: shardRaftAddr(cfg.RaftAddr, i),
 			RaftDir:  cfg.RaftDir,
 		}
@@ -155,11 +158,14 @@ func (n *Node) getShard(topicName string) *Shard {
 	return n.shards[n.ring.GetShard(topicName)]
 }
 
-// shardLeaderGRPCAddr 通过 raft leader 的 raft 地址反查 gRPC 地址。
+// shardLeaderGRPCAddr 通过 leader ID 查找复制的 gRPC 地址，缺失时使用静态配置。
 func (n *Node) shardLeaderGRPCAddr(s *Shard) (string, error) {
 	raftAddr, leaderID := s.raft.LeaderWithID()
 	if raftAddr == "" {
 		return "", fmt.Errorf("shard %d: %w", s.id, ErrNoLeader)
+	}
+	if grpcAddr, ok := s.fsm.PeerAddr(string(leaderID)); ok {
+		return grpcAddr, nil
 	}
 	if grpcAddr, ok := n.peerAddrs[string(leaderID)]; ok {
 		return grpcAddr, nil
@@ -383,14 +389,44 @@ func (n *Node) GetShardForTopic(topicName string) *Shard {
 	return n.getShard(topicName)
 }
 
-// AddVoterToAllShards 把新节点加到所有 shard 的 Raft 组中。
-func (n *Node) AddVoterToAllShards(nodeID, raftAddr string) error {
-	for _, s := range n.shards {
-		if !s.IsLeader() {
+// Join 把节点加入指定分片，默认加入全部分片。对已有且地址相同的成员，
+// AddVoter 是幂等的，因此部分分片成功后也可以整体重试。
+func (n *Node) Join(ctx context.Context, nodeID, raftAddr, grpcAddr string, shardIDs []int) error {
+	if len(shardIDs) == 0 {
+		shardIDs = make([]int, len(n.shards))
+		for id := range shardIDs {
+			shardIDs[id] = id
+		}
+	}
+	for _, id := range shardIDs {
+		if n.shards[id] == nil {
+			return fmt.Errorf("shard %d 不存在", id)
+		}
+	}
+	byAddr := make(map[string][]int32)
+	for _, id := range shardIDs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		shard := n.shards[id]
+		local, addr, err := n.route(ctx, shard)
+		if err != nil {
+			return err
+		}
+		if !local {
+			byAddr[addr] = append(byAddr[addr], int32(id))
 			continue
 		}
-		if err := s.AddVoter(nodeID, raftAddr); err != nil {
-			return fmt.Errorf("shard %d 添加 voter 失败: %w", s.id, err)
+		if err := shard.AddVoter(nodeID, shardRaftAddr(raftAddr, id)); err != nil {
+			return fmt.Errorf("shard %d 添加 voter 失败: %w", id, err)
+		}
+		if err := shard.setPeer(nodeID, grpcAddr); err != nil {
+			return fmt.Errorf("shard %d 复制节点地址失败: %w", id, err)
+		}
+	}
+	for addr, ids := range byAddr {
+		if err := n.forwarder.ForwardJoin(ctx, addr, &pb.JoinRequest{NodeId: nodeID, RaftAddr: raftAddr, GrpcAddr: grpcAddr, ShardIds: ids}); err != nil {
+			return err
 		}
 	}
 	return nil

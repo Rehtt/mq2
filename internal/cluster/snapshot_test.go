@@ -33,7 +33,7 @@ func newSnapshotBroker(t *testing.T, limit int64) *broker.Broker {
 func persistSnapshot(t *testing.T, source *broker.Broker) *memorySnapshotSink {
 	t.Helper()
 	sink := new(memorySnapshotSink)
-	if err := newFSMSnapshot(source, 0).Persist(sink); err != nil {
+	if err := newFSMSnapshot(source, 0, nil).Persist(sink); err != nil {
 		t.Fatal(err)
 	}
 	return sink
@@ -190,6 +190,56 @@ func TestSnapshotRestoreStateFrames(t *testing.T) {
 	got, ok := restored.GetSubscription("sub")
 	if !ok || !slices.Equal(got.ExportState(), sub.ExportState()) {
 		t.Fatal("状态帧未按原顺序完整拼接")
+	}
+}
+
+func TestPeerSnapshotRestore(t *testing.T) {
+	fsm := NewFSM(newSnapshotBroker(t, 0))
+	set := func(id, addr string) {
+		t.Helper()
+		applyTestLog(t, fsm, commandLog(t, pb.CommandType_CMD_SET_PEER, &pb.SetPeerCmd{NodeId: id, GrpcAddr: addr}))
+	}
+	set("one", "old")
+	set("one", "grpc-one")
+	set("two", "grpc-two")
+	set("removed", "grpc-removed")
+	set("removed", "")
+	snapshot, err := fsm.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer snapshot.Release()
+	set("one", "later")
+	set("two", "")
+	set("later", "new")
+	sink := new(memorySnapshotSink)
+	if err := snapshot.Persist(sink); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsm.Restore(io.NopCloser(sink)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fsm.Broker().Close)
+	for id, want := range map[string]string{"one": "grpc-one", "two": "grpc-two", "removed": "", "later": ""} {
+		if addr, ok := fsm.PeerAddr(id); addr != want || ok != (want != "") {
+			t.Fatalf("恢复后 %s 的地址为 %q, %v；期望 %q", id, addr, ok, want)
+		}
+	}
+	var legacy bytes.Buffer
+	if err := writeSnapshotFrame(&legacy, frameFSMState, &pb.FSMStateSnap{LastTickUnixNano: 42}); err != nil {
+		t.Fatal(err)
+	}
+	legacy.WriteByte(frameEnd)
+	if err := fsm.Restore(io.NopCloser(&legacy)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(fsm.Broker().Close)
+	if _, ok := fsm.PeerAddr("one"); ok || fsm.LastTick() != 42 {
+		t.Fatal("旧状态帧应清空地址并保留逻辑时钟")
+	}
+	set("new", "grpc-new")
+	if addr, ok := fsm.PeerAddr("new"); !ok || addr != "grpc-new" {
+		t.Fatal("旧快照恢复后无法添加地址")
 	}
 }
 

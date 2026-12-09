@@ -40,6 +40,7 @@ type Shard struct {
 type ShardConfig struct {
 	ID       int
 	NodeID   string
+	GRPCAddr string
 	RaftAddr string
 	RaftDir  string
 	// 如果非 nil，使用此 transport（用于测试中的 InmemTransport）。
@@ -120,7 +121,7 @@ func NewShard(cfg ShardConfig) (*Shard, error) {
 		monitorDone: make(chan struct{}),
 	}
 
-	go s.leadershipMonitor(monitor.Done())
+	go s.leadershipMonitor(monitor.Done(), cfg.NodeID, cfg.GRPCAddr)
 
 	return s, nil
 }
@@ -132,7 +133,7 @@ func (s *Shard) Bootstrap(servers []raft.Server) error {
 	return f.Error()
 }
 
-func (s *Shard) leadershipMonitor(stop <-chan struct{}) {
+func (s *Shard) leadershipMonitor(stop <-chan struct{}, nodeID, grpcAddr string) {
 	defer close(s.monitorDone)
 	ticker := time.NewTicker(tickInterval)
 	ticker.Stop()
@@ -148,6 +149,13 @@ func (s *Shard) leadershipMonitor(stop <-chan struct{}) {
 			if isLeader {
 				log.Printf("shard %d: 成为 leader", s.id)
 				ticker.Reset(tickInterval)
+				if grpcAddr != "" {
+					if current, _ := s.fsm.PeerAddr(nodeID); current != grpcAddr {
+						if err := s.setPeer(nodeID, grpcAddr); err != nil {
+							log.Printf("shard %d: 复制 leader 的 gRPC 地址失败: %v", s.id, err)
+						}
+					}
+				}
 			} else {
 				log.Printf("shard %d: 不再是 leader", s.id)
 				ticker.Stop()
@@ -162,6 +170,14 @@ func (s *Shard) leadershipMonitor(stop <-chan struct{}) {
 			}
 		}
 	}
+}
+
+func (s *Shard) setPeer(nodeID, grpcAddr string) error {
+	data, err := MarshalCommand(pb.CommandType_CMD_SET_PEER, &pb.SetPeerCmd{NodeId: nodeID, GrpcAddr: grpcAddr})
+	if err != nil {
+		return err
+	}
+	return s.applyRaft(data)
 }
 
 func (s *Shard) applyTick(now time.Time) error {

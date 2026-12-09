@@ -23,11 +23,12 @@ type Config struct {
 	MaxMemoryBytes int64 // 显式指定字节数；大于 0 时优先用这个
 
 	// 集群配置（NodeID 非空时启用集群模式）。
-	NodeID     string   // 节点唯一标识
-	RaftAddr   string   // Raft 传输地址，如 ":7000"
-	RaftDir    string   // Raft 数据目录
-	ShardCount int      // 分片数，默认 8
-	Bootstrap  bool     // 是否引导新集群
+	NodeID     string // 节点唯一标识
+	RaftAddr   string // Raft 传输地址，如 ":7000"
+	RaftDir    string // Raft 数据目录
+	ShardCount int    // 分片数，默认 8
+	Bootstrap  bool   // 是否引导新集群
+	Seed       string
 	JoinAddrs  []string // 要加入的已有集群节点 gRPC 地址
 }
 
@@ -63,6 +64,7 @@ func Load() *Config {
 		RaftDir:        envOrDefault("MQ_RAFT_DIR", "raft-data"),
 		ShardCount:     envIntOrDefault("MQ_SHARD_COUNT", 8),
 		Bootstrap:      envOrDefault("MQ_BOOTSTRAP", "") == "true",
+		Seed:           envOrDefault("MQ_SEED", ""),
 	}
 
 	flag.StringVar(&cfg.Host, "host", cfg.Host, "server listen host")
@@ -78,6 +80,7 @@ func Load() *Config {
 	flag.StringVar(&cfg.RaftDir, "raft-dir", cfg.RaftDir, "raft data directory")
 	flag.IntVar(&cfg.ShardCount, "shard-count", cfg.ShardCount, "number of shards (default 8)")
 	flag.BoolVar(&cfg.Bootstrap, "bootstrap", cfg.Bootstrap, "bootstrap a new cluster")
+	flag.StringVar(&cfg.Seed, "seed", cfg.Seed, "集群中任一已有节点的 gRPC 地址，非 bootstrap 节点启动后向它发送 Join")
 	joinAddrs := flag.String("join", "", "comma-separated gRPC addresses of existing cluster nodes to join")
 	flag.Parse()
 
