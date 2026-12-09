@@ -17,7 +17,7 @@
 - 延时消息
 - 按消息 ID 查询消息副本
 - 消息持久化、TTL 清理；单机模式重启后恢复 topic、订阅和未 ACK 消息
-- 基于消费速率和内存预算的简单流控
+- 基于消费速率和内存预算的简单流控（仅单机模式）
 - 一致性哈希分片
 - 基于 `hashicorp/raft` 和 BoltDB 的 shard 内复制
 
@@ -46,7 +46,6 @@
 - 每个 `shard` 对应一个独立的 Raft 组
 - 写请求在目标 `shard` 的 leader 上提交并复制
 - 非 leader 节点会将请求转发到 leader
-
 - 每个 shard 的 leader 会把自己的 gRPC 地址写入 Raft 日志，其他节点据此转发，不依赖静态 `--join` 列表；被转发过来的请求如果到达的节点仍不是 leader，直接返回 `Unavailable`，不会再次转发
 - 推模式 `Subscribe` 在集群下由服务端循环执行 Pull（每批最多 64 条，没有消息时等待约 200ms），投递状态经 Raft 复制，failover 后不丢失
 
@@ -116,6 +115,8 @@ go run ./cmd/example/
 ### 集群模式参数
 
 当 `--node-id` 非空时，服务以集群模式启动。
+
+集群模式下，上一节的 `--data-dir`、`--retention-days`、`--max-store-bytes`、`--max-memory-pct`、`--max-memory-bytes` 不生效：消息保留期固定为默认的 3 天，不限存储大小和队列内存，状态只保存在 `--raft-dir` 中。
 
 | 参数 | 环境变量 | 默认值 | 说明 |
 |------|----------|--------|------|
@@ -321,6 +322,7 @@ grpcurl -plaintext -d '{"subscription":"sub-1","max_messages":10}' \
 - 单机模式设置 `--data-dir` 后，`data-dir` 下有三个文件：`messages.log`（消息副本）、`meta.pb`（topic 和订阅）、`acks.log`（各订阅已 ACK 的消息 ID）。进程重启后，每个订阅中尚未 ACK 的消息（包括重启前已拉取但未确认的）会重新进入队列；订阅只会收到它创建之后发布的消息
 - 上述持久化保证的是进程重启，不是断电：写入不做逐条 `fsync`。重启后 `DeliverCount` 从 0 开始；只有仍在保留期内的消息会重新投递
 - `--data-dir` 为空时只使用内存，重启后所有状态丢失
+- 集群模式的 topic、订阅、消息和消费进度都保存在 `--raft-dir` 的 Raft 日志和快照中，由同一 shard 的所有副本复制；节点重启后通过重放日志恢复，不使用 `--data-dir`
 - `ACK` 超时后消息会重新投递，消息 ID 不变，`DeliverCount` 会增加
 - 延时消息会在到期后进入可消费状态
 - 不同 `Subscription` 之间相互独立
