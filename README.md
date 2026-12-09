@@ -47,9 +47,14 @@
 - 写请求在目标 `shard` 的 leader 上提交并复制
 - 非 leader 节点会将请求转发到 leader
 
-当前集群实现主要覆盖分片、复制和 leader 转发等核心路径。成员变更、监控、鉴权和运维能力仍需进一步完善，已知问题见 [`TODO.md`](TODO.md)。
+- 每个 shard 的 leader 会把自己的 gRPC 地址写入 Raft 日志，其他节点据此转发，不依赖静态 `--join` 列表；被转发过来的请求如果到达的节点仍不是 leader，直接返回 `Unavailable`，不会再次转发
+- 推模式 `Subscribe` 在集群下由服务端循环执行 Pull（每批最多 64 条，没有消息时等待约 200ms），投递状态经 Raft 复制，failover 后不丢失
 
-Raft 快照保存每个订阅的未完成消息状态（待投递、溢出、延时、未确认及其租约期限），快照恢复后已 ACK 的消息不会重新投递。快照格式与早期版本不兼容，升级时需清空 `--raft-dir`。
+超时重投、延时消息到期和 TTL 淘汰都按 Raft 日志中的时间执行：leader 有到期工作时提交一条 tick 命令（约每 200ms 检查一次），所有副本按同一时间处理，时间不会倒退。
+
+当前集群实现覆盖分片、复制、leader 转发和动态加节点。移除节点、监控、鉴权和运维能力仍需完善，已知问题见 [`TODO.md`](TODO.md)。
+
+Raft 快照保存每个订阅的未完成消息状态（待投递、溢出、延时、未确认及其租约期限）、最近一次 tick 时间和节点地址表，快照恢复后已 ACK 的消息不会重新投递。快照格式与早期版本不兼容，升级时需清空 `--raft-dir`。
 
 ## 快速开始
 
@@ -119,11 +124,12 @@ go run ./cmd/example/
 | `--raft-dir` | `MQ_RAFT_DIR` | `raft-data` | Raft 数据目录 |
 | `--shard-count` | `MQ_SHARD_COUNT` | `8` | 逻辑分片数量 |
 | `--bootstrap` | `MQ_BOOTSTRAP` | `false` | 是否引导新集群 |
-| `--join` | 无 | 空 | 其他节点信息，格式为 `nodeID@raftAddr@grpcAddr`，多个节点以逗号分隔 |
+| `--join` | 无 | 空 | 初始集群的其他节点，格式为 `nodeID@raftAddr@grpcAddr`，多个以逗号分隔。bootstrap 节点用它生成初始成员；其他节点用它作为 gRPC 地址的后备 |
+| `--seed` | `MQ_SEED` | 空 | 集群中任一已有节点的 gRPC 地址。非 bootstrap 节点启动后向它发送 `Join`，失败会退避重试 |
+
+每个 shard 的 Raft 端口是 `--raft-addr` 的端口加上 shard 编号，例如 `127.0.0.1:7000` 配合 4 个 shard 会占用 7000–7003。`--host` 要填其他节点能访问到的地址，节点间转发和 `Join` 都使用 `host:port`。
 
 ### 本地三节点示例
-
-> 已知问题：下面的 node-2、node-3 没有传 `--join`，它们不知道其他节点的 gRPC 地址，作为 follower 时无法把请求转发给 leader。请直接连接各 shard 的 leader 所在节点，或参见 [`TODO.md`](TODO.md)。
 
 节点 1：
 
@@ -148,7 +154,8 @@ go run ./cmd/server/ \
   --node-id node-2 \
   --raft-addr 127.0.0.1:7100 \
   --raft-dir ./data/node-2 \
-  --shard-count 4
+  --shard-count 4 \
+  --join "node-1@127.0.0.1:7000@127.0.0.1:9090,node-3@127.0.0.1:7200@127.0.0.1:9092"
 ```
 
 节点 3：
@@ -160,8 +167,26 @@ go run ./cmd/server/ \
   --node-id node-3 \
   --raft-addr 127.0.0.1:7200 \
   --raft-dir ./data/node-3 \
-  --shard-count 4
+  --shard-count 4 \
+  --join "node-1@127.0.0.1:7000@127.0.0.1:9090,node-2@127.0.0.1:7100@127.0.0.1:9091"
 ```
+
+### 动态加入新节点
+
+集群运行后，新节点不需要 `--bootstrap` 和 `--join`，只要用 `--seed` 指向任一已有节点。`--shard-count` 必须与集群一致：
+
+```bash
+go run ./cmd/server/ \
+  --host 127.0.0.1 \
+  --port 9093 \
+  --node-id node-4 \
+  --raft-addr 127.0.0.1:7300 \
+  --raft-dir ./data/node-4 \
+  --shard-count 4 \
+  --seed 127.0.0.1:9090
+```
+
+收到 `Join` 的节点会在自己是 leader 的 shard 上添加 voter，其余 shard 转发给对应的 leader。
 
 ## Go 客户端
 
