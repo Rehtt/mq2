@@ -1,10 +1,15 @@
 package broker
 
 import (
+	"bytes"
+	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Rehtt/mq2/internal/broker/persistpb"
@@ -18,6 +23,207 @@ func openPersistentBroker(t *testing.T, dir string) *Broker {
 	}
 	t.Cleanup(b.Close)
 	return b
+}
+
+func TestCompactAcksAfterEviction(t *testing.T) {
+	b := openPersistentBroker(t, t.TempDir())
+	setupTopicAndSub(t, b, "T", "S")
+	if _, err := b.CreateSubscription("A", "T", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	ids := publishMessages(t, b, 200)
+	for _, sub := range []string{"S", "A"} {
+		checkPull(t, b, sub, len(ids), ids...)
+		confirmIDs(t, b, sub, ids[:100]...)
+		confirmIDs(t, b, sub, ids[100:]...)
+	}
+	if err := b.DeleteSubscription("A"); err != nil {
+		t.Fatal(err)
+	}
+	messageSize := estimateSize(b.store.Get(ids[0]))
+	b.store.mu.Lock()
+	b.store.maxBytes = 50 * messageSize
+	b.store.mu.Unlock()
+	b.store.evict()
+	path := filepath.Join(b.persist.dir, "acks.log")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.persist.compactAcks(); err != nil {
+		t.Fatal(err)
+	}
+	acked, err := readAcks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := slices.Clone(ids[150:])
+	slices.Sort(kept)
+	var want bytes.Buffer
+	for _, sub := range []string{"A", "S"} {
+		if !slices.Equal(slices.Sorted(maps.Keys(acked[sub])), kept) {
+			t.Fatalf("订阅 %s 的确认记录与保留的消息不符", sub)
+		}
+		if err := writeFrame(&want, &persistpb.AckRecord{Subscription: sub, MessageIds: kept}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(data)) >= before.Size() || !bytes.Equal(data, want.Bytes()) {
+		t.Fatalf("整理后未按订阅及 ID 合并为有序帧：整理前 %d 字节，整理后 %d 字节", before.Size(), len(data))
+	}
+	newIDs := publishMessages(t, b, 2)
+	checkPull(t, b, "S", 2, newIDs...)
+	confirmIDs(t, b, "S", newIDs[0])
+	b = restartBroker(t, b)
+	checkPull(t, b, "S", len(ids)+2, newIDs[1])
+	acked, err = readAcks(path)
+	if err != nil || len(acked) != 1 || len(acked["S"]) != len(kept)+1 {
+		t.Fatalf("重启后应只保留订阅 S 的确认记录：%v，错误 %v", acked, err)
+	}
+}
+
+func TestCompactAcksThreshold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := openPersistentBroker(t, t.TempDir())
+		defer b.Close()
+		setupTopicAndSub(t, b, "T", "S")
+		ids := publishMessages(t, b, 1)
+		checkPull(t, b, "S", 1, ids...)
+		confirmIDs(t, b, "S", ids...)
+		p := b.persist
+		synctest.Wait()
+		p.ackMu.Lock()
+		frameSize := p.ackSize
+		p.minCompactBytes = 2 * frameSize
+		p.ackMu.Unlock()
+		path := filepath.Join(p.dir, "acks.log")
+		appendFrame := func() {
+			t.Helper()
+			if err := p.appendAcks("S", ids); err != nil {
+				t.Fatal(err)
+			}
+		}
+		checkTick := func(wantSize int64, replaced bool) {
+			t.Helper()
+			old, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(p.compactInterval + time.Second)
+			synctest.Wait()
+			current, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := !os.SameFile(old, current)
+			if changed != replaced || current.Size() != wantSize {
+				t.Fatalf("后台检查后：文件已替换=%v，大小=%d；期望 %v、%d", changed, current.Size(), replaced, wantSize)
+			}
+		}
+		appendFrame()
+		checkTick(2*frameSize, false)
+		appendFrame()
+		checkTick(frameSize, true)
+		p.ackMu.Lock()
+		p.minCompactBytes = 1
+		p.ackMu.Unlock()
+		appendFrame()
+		checkTick(2*frameSize, false)
+		appendFrame()
+		checkTick(frameSize, true)
+	})
+}
+
+func TestCompactAcksConcurrent(t *testing.T) {
+	b := openPersistentBroker(t, t.TempDir())
+	if _, err := b.CreateTopic("T"); err != nil {
+		t.Fatal(err)
+	}
+	subs := []string{"A", "B", "C", "D"}
+	for _, sub := range subs {
+		if _, err := b.CreateSubscription(sub, "T", time.Minute); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := publishMessages(t, b, 65)
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for _, sub := range subs {
+		checkPull(t, b, sub, len(ids), ids...)
+		workers.Go(func() {
+			<-start
+			for _, id := range ids[:64] {
+				if err := b.Acknowledge(sub, []string{id}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	close(start)
+	for range 16 {
+		if err := b.persist.compactAcks(); err != nil {
+			t.Error(err)
+			break
+		}
+	}
+	workers.Wait()
+	b = restartBroker(t, b)
+	for _, sub := range subs {
+		checkPull(t, b, sub, len(ids), ids[64])
+	}
+}
+
+func TestCompactAcksDirtyRetry(t *testing.T) {
+	b := openPersistentBroker(t, t.TempDir())
+	setupTopicAndSub(t, b, "T", "S")
+	ids := publishMessages(t, b, 3)
+	checkPull(t, b, "S", len(ids), ids...)
+	confirmIDs(t, b, "S", ids[0])
+	p := b.persist
+	file := &partialAckFile{ackLogFile: p.ackFile, truncateFailures: 1}
+	p.ackFile = file
+	size, baseline := p.ackSize, p.lastCompactSize
+	if err := b.Acknowledge("S", ids[1:2]); err == nil || !p.ackDirty {
+		t.Fatal("半帧截断失败后应标记为脏尾")
+	}
+	tmp := filepath.Join(p.dir, "acks.log.tmp")
+	if err := os.Mkdir(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.compactAcks(); err == nil || p.ackFile != file || !p.ackDirty || p.ackSize != size || p.lastCompactSize != baseline {
+		t.Fatalf("替换失败后应保留旧句柄和整理状态：%v", err)
+	}
+	if err := os.Remove(tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.compactAcks(); err != nil || p.ackDirty || p.ackSize != size {
+		t.Fatalf("整理失败或未清除半帧：%v", err)
+	}
+	confirmIDs(t, b, "S", ids[1])
+	b = restartBroker(t, b)
+	checkPull(t, b, "S", 3, ids[2])
+}
+
+func TestCompactAcksClose(t *testing.T) {
+	b := openPersistentBroker(t, t.TempDir())
+	p := b.persist
+	b.Close()
+	select {
+	case <-p.done:
+	default:
+		t.Fatal("Broker.Close 返回后整理协程仍在运行")
+	}
+	if err := p.compactAcks(); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("关闭后不应整理：%v", err)
+	}
+	if err := p.appendAcks("S", []string{"id"}); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("关闭后不应追加：%v", err)
+	}
 }
 
 func restartBroker(t *testing.T, b *Broker) *Broker {

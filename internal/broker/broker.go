@@ -48,7 +48,7 @@ func newBroker(storeCfg StoreConfig, memoryLimit int64, standalone bool) (*Broke
 		budget:        budget,
 	}
 	if standalone && storeCfg.DataDir != "" {
-		p := &persister{dir: storeCfg.DataDir}
+		p := &persister{dir: storeCfg.DataDir, compactInterval: time.Minute, minCompactBytes: 1 << 20}
 		if err := p.restore(b); err != nil {
 			b.Close()
 			return nil, fmt.Errorf("恢复单机订阅失败: %w", err)
