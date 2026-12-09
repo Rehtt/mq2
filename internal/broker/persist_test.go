@@ -331,6 +331,77 @@ func TestRestartCompactsAckLog(t *testing.T) {
 	}
 }
 
+type partialAckFile struct {
+	ackLogFile
+	writes           int
+	truncateFailures int
+}
+
+func (file *partialAckFile) Write(frame []byte) (int, error) {
+	file.writes++
+	if file.writes == 1 {
+		written, err := file.ackLogFile.Write(frame[:len(frame)/2])
+		if err != nil {
+			return written, err
+		}
+		return written, os.ErrPermission
+	}
+	return file.ackLogFile.Write(frame)
+}
+
+func (file *partialAckFile) Truncate(size int64) error {
+	if file.truncateFailures > 0 {
+		file.truncateFailures--
+		return os.ErrPermission
+	}
+	return file.ackLogFile.Truncate(size)
+}
+
+func TestAckPartialWriteRecovery(t *testing.T) {
+	for failures, name := range []string{"立即截断", "下次确认时截断", "截断仍失败时禁止追加"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			b := openPersistentBroker(t, dir)
+			setupTopicAndSub(t, b, "T", "S")
+			ids := publishMessages(t, b, 4)
+			checkPull(t, b, "S", 1, ids[0])
+			confirmIDs(t, b, "S", ids[0])
+			b = restartBroker(t, b)
+			checkPull(t, b, "S", 2, ids[1:3]...)
+			confirmIDs(t, b, "S", ids[1])
+
+			file := &partialAckFile{ackLogFile: b.persist.ackFile, truncateFailures: failures}
+			b.persist.ackFile = file
+			sub, _ := b.GetSubscription("S")
+			if err := sub.Ack(ids[2:3]); err == nil {
+				t.Fatal("部分写入应返回错误")
+			}
+			if !slices.ContainsFunc(sub.ExportState(), func(entry SubStateEntry) bool {
+				return entry.MessageID == ids[2] && entry.Kind == SubStateUnacked
+			}) {
+				t.Fatal("写入失败后消息应保留在 unacked")
+			}
+			if failures == 2 {
+				if err := sub.Ack(ids[2:3]); err == nil || file.writes != 1 {
+					t.Fatalf("截断仍失败时不应写入: 写入次数 %d，错误 %v", file.writes, err)
+				}
+			}
+			confirmIDs(t, b, "S", ids[2])
+			acked, err := readAcks(filepath.Join(dir, "acks.log"))
+			if err != nil || len(acked) != 1 || len(acked["S"]) != 3 {
+				t.Fatalf("重试后的确认日志不完整: %v，错误 %v", acked, err)
+			}
+			for _, id := range ids[:3] {
+				if _, ok := acked["S"][id]; !ok {
+					t.Fatalf("缺少消息 %s 的确认记录", id)
+				}
+			}
+			b = restartBroker(t, b)
+			checkPull(t, b, "S", 4, ids[3])
+		})
+	}
+}
+
 func TestAckWriteFailureAllowsRetry(t *testing.T) {
 	b, err := New(StoreConfig{DataDir: t.TempDir()}, 1024)
 	if err != nil {

@@ -13,5 +13,3 @@
 - 消息、ACK 日志没有逐条 fsync，只保证进程重启，不保证断电。
 - 集群快照中，正文已从 store 淘汰的订阅条目在恢复时丢弃。
 - 集群快照格式不兼容旧版本。
-- `persister.appendAcks`（`internal/broker/persist.go`）部分写入失败时会关闭 `ackFile`，但不会置空或重新打开，之后的 ACK 会一直报错，直到进程重启。
-- `meta.pb`、`acks.log`、`messages.log` 重写后 rename 时没有 fsync 父目录。

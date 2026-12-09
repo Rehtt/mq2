@@ -3,6 +3,7 @@ package broker
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,10 +15,17 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+type ackLogFile interface {
+	io.WriteCloser
+	Truncate(int64) error
+}
+
 type persister struct {
-	dir     string
-	ackMu   sync.Mutex
-	ackFile *os.File
+	dir      string
+	ackMu    sync.Mutex
+	ackFile  ackLogFile
+	ackSize  int64
+	ackDirty bool
 }
 
 func topicMeta(topic *Topic) *persistpb.TopicMeta {
@@ -47,6 +55,14 @@ func (b *Broker) metaSnapshot(removeTopic *Topic, removeSub *Subscription) *pers
 	return snap
 }
 
+func syncDir(dir string) error {
+	file, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
+}
+
 func replaceFile(path string, write func(io.Writer) error) error {
 	tmp := path + ".tmp"
 	file, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
@@ -64,8 +80,10 @@ func replaceFile(path string, write func(io.Writer) error) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
+		return err
 	}
-	return err
+	// 重命名已生效；同步失败只表示无法确认目录项已持久化。
+	return syncDir(filepath.Dir(path))
 }
 
 func (p *persister) saveMeta(snap *persistpb.MetaSnap) error {
@@ -130,13 +148,25 @@ func (p *persister) appendAcks(sub string, ids []string) error {
 	}
 	p.ackMu.Lock()
 	defer p.ackMu.Unlock()
+	if p.ackDirty {
+		if err := p.ackFile.Truncate(p.ackSize); err != nil {
+			return fmt.Errorf("重试截断确认日志失败: %w", err)
+		}
+		p.ackDirty = false
+	}
+	// 句柄以 O_APPEND 打开，截断后下一帧会追加到新文件尾，无需调整偏移。
 	written, err := p.ackFile.Write(frame)
+	if err == nil && written != len(frame) {
+		err = io.ErrShortWrite
+	}
 	if err != nil {
-		if written > 0 {
-			p.ackFile.Close()
+		if truncateErr := p.ackFile.Truncate(p.ackSize); truncateErr != nil {
+			p.ackDirty = true
+			return fmt.Errorf("追加确认日志失败: %w；截断确认日志失败: %w", err, truncateErr)
 		}
 		return fmt.Errorf("追加确认日志失败: %w", err)
 	}
+	p.ackSize += int64(len(frame))
 	return nil
 }
 
@@ -215,6 +245,16 @@ func (p *persister) restore(b *Broker) error {
 	if err != nil {
 		return err
 	}
-	p.ackFile, err = os.OpenFile(ackPath, os.O_WRONLY|os.O_APPEND, 0o644)
-	return err
+	file, err := os.OpenFile(ackPath, os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return err
+	}
+	p.ackFile = file
+	p.ackSize = info.Size()
+	return nil
 }

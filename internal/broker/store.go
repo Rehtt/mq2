@@ -351,6 +351,9 @@ func (s *MessageStore) writeEntries(entries []*storedEntry) (err error) {
 			log.Printf("关闭已替换的消息日志失败: %v", err)
 		}
 	}
+	if err := syncDir(filepath.Dir(s.logPath)); err != nil {
+		log.Printf("消息日志已替换，但同步父目录失败: %v", err)
+	}
 	return nil
 }
 
